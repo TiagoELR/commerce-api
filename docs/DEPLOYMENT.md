@@ -125,6 +125,49 @@ Alertas recomendados:
 - Rode `pip-audit`/Trivy no CI e atualize dependências mensalmente.
 - Teste restore de backup trimestralmente e o fluxo de rollback em staging.
 
+## 10. Ambiente local (Docker Desktop Kubernetes)
+
+O overlay `deploy/k8s/overlays/local` sobe a API com 1 réplica + PostgreSQL e
+Redis no cluster (dados efêmeros), sem Ingress/NetworkPolicy/HPA/PDB. O acesso
+é feito por `port-forward`.
+
+```bash
+# 1. Build da imagem local (mesmo Dockerfile de produção)
+docker build -t commerce-api:local .
+
+# 2. Namespace + segredos
+kubectl create namespace commerce
+kubectl -n commerce create secret generic commerce-api-secrets \
+  --from-literal=SECRET_KEY="$(openssl rand -base64 48)" \
+  --from-literal=DATABASE_URL="postgresql+asyncpg://commerce:commerce@postgres:5432/commerce" \
+  --from-literal=REDIS_URL="redis://redis:6379/0" \
+  --from-literal=PAYMENT_WEBHOOK_SECRET="$(openssl rand -hex 32)"
+
+# 3. Deploy + migração
+kubectl apply -k deploy/k8s/overlays/local
+kubectl -n commerce wait --for=condition=complete job/commerce-api-migrate --timeout=300s
+kubectl -n commerce rollout status deployment/commerce-api --timeout=180s
+
+# 4. Acesso + admin
+kubectl -n commerce port-forward svc/commerce-api 8080:80
+kubectl -n commerce exec deployment/commerce-api -- \
+  python -m app.cli create-admin --email admin@example.com
+```
+
+Notas do ambiente local:
+
+- `ENVIRONMENT=production` é usado de propósito para exercitar as validações de
+  segurança; `/docs` fica desabilitado e `ALLOWED_HOSTS` aceita `localhost`.
+- Os probes enviam `Host: localhost` (o `TrustedHostMiddleware` rejeita o IP do
+  pod); no overlay de produção o Host é `api.example.com`.
+- Se o Job de migração esgotar as tentativas por o Postgres ainda não estar
+  pronto, execute `kubectl -n commerce delete job commerce-api-migrate` e
+  reaplique o overlay.
+- E-mail usa o backend `console`: o token de verificação aparece nos logs do pod
+  (`kubectl -n commerce logs deployment/commerce-api | grep verify-email`).
+- Em Docker Desktop as imagens locais ficam disponíveis ao cluster com
+  `imagePullPolicy: IfNotPresent`; não é necessário registry.
+
 ## 9. Capacidade inicial sugerida
 
 | Recurso | Requests | Limits |

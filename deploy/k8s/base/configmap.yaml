@@ -19,6 +19,7 @@ data:
   FRONTEND_URL: "https://www.example.com"
   # Keep in sync with your real origins; JSON array.
   CORS_ORIGINS: '["https://www.example.com"]'
+  # Must include the host used in Ingress and in probe Host headers.
   ALLOWED_HOSTS: '["api.example.com"]'
   # Only trusted ingress/proxy CIDRs should be listed. "*" is acceptable only
   # when NetworkPolicy prevents direct access to the pod.

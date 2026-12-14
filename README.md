@@ -127,7 +127,7 @@ e, em validação, a lista `errors`.
 ## Documentação
 
 - [Arquitetura](docs/ARCHITECTURE.md)
-- [Plano de implantação](docs/DEPLOYMENT.md)
+- [Plano de implantação](docs/DEPLOYMENT.md) (inclui deploy local em Kubernetes)
 - [Segurança](docs/SECURITY.md)
 
 ## Licença

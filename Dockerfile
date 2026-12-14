@@ -25,4 +25,4 @@ COPY --chown=app:app alembic.ini ./
 COPY --chown=app:app migrations ./migrations
 USER 1001:1001
 EXPOSE 8000
-ENTRYPOINT ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers"]
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers"]
