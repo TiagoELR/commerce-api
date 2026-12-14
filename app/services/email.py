@@ -1,0 +1,63 @@
+"""Transactional e-mail delivery (console for local, SMTP for deployed envs)."""
+
+from __future__ import annotations
+
+import asyncio
+import smtplib
+import ssl
+from email.message import EmailMessage
+from urllib.parse import quote
+
+import structlog
+
+from app.core.config import get_settings
+
+logger = structlog.get_logger(__name__)
+
+
+def _build_message(to: str, subject: str, body: str) -> EmailMessage:
+    settings = get_settings()
+    message = EmailMessage()
+    message["From"] = settings.email_from
+    message["To"] = to
+    message["Subject"] = subject
+    message.set_content(body)
+    return message
+
+
+def _send_smtp(message: EmailMessage) -> None:
+    settings = get_settings()
+    context = ssl.create_default_context()
+    with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=10) as smtp:
+        if settings.smtp_starttls:
+            smtp.starttls(context=context)
+        if settings.smtp_user:
+            smtp.login(settings.smtp_user, settings.smtp_password.get_secret_value())
+        smtp.send_message(message)
+
+
+async def send_email(to: str, subject: str, body: str) -> None:
+    settings = get_settings()
+    if settings.email_backend == "console":
+        logger.info("email_console_backend", to=to, subject=subject, body=body)
+        return
+    message = _build_message(to, subject, body)
+    await asyncio.to_thread(_send_smtp, message)
+
+
+async def send_verification_email(to: str, token: str) -> None:
+    link = f"{get_settings().frontend_url}/verify-email?token={quote(token)}"
+    await send_email(
+        to,
+        "Confirme seu e-mail",
+        f"Bem-vindo! Confirme seu e-mail acessando: {link}\n\nO link expira em 24 horas.",
+    )
+
+
+async def send_password_reset_email(to: str, token: str) -> None:
+    link = f"{get_settings().frontend_url}/reset-password?token={quote(token)}"
+    await send_email(
+        to,
+        "Recuperação de senha",
+        f"Redefina sua senha acessando: {link}\n\nSe não foi você, ignore esta mensagem.",
+    )

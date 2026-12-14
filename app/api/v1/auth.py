@@ -1,0 +1,104 @@
+"""Authentication endpoints."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+
+from fastapi import APIRouter, Depends, Request, Response
+
+from app.api.deps import CurrentUser, TokenPayload, Uow
+from app.core.rate_limit import login_limiter, recovery_limiter, refresh_limiter, register_limiter
+from app.schemas.auth import (
+    ForgotPasswordRequest,
+    LoginRequest,
+    LogoutRequest,
+    RefreshRequest,
+    RegisterRequest,
+    ResetPasswordRequest,
+    TokenPair,
+    VerifyEmailRequest,
+)
+from app.schemas.common import Message
+from app.schemas.user import UserRead
+from app.services import auth as auth_service
+
+router = APIRouter(prefix="/auth", tags=["auth"])
+
+
+def _request_meta(request: Request) -> tuple[str | None, str | None]:
+    ip = request.client.host if request.client else None
+    return ip, request.headers.get("user-agent")
+
+
+@router.post(
+    "/register",
+    response_model=UserRead,
+    status_code=201,
+    dependencies=[Depends(register_limiter)],
+)
+async def register(payload: RegisterRequest, request: Request, uow: Uow) -> UserRead:
+    ip, user_agent = _request_meta(request)
+    user = await auth_service.register_user(uow, payload, ip_address=ip, user_agent=user_agent)
+    return UserRead.model_validate(user)
+
+
+@router.post("/login", response_model=TokenPair, dependencies=[Depends(login_limiter)])
+async def login(payload: LoginRequest, request: Request, uow: Uow) -> TokenPair:
+    ip, user_agent = _request_meta(request)
+    return await auth_service.authenticate(
+        uow, payload.email, payload.password, ip_address=ip, user_agent=user_agent
+    )
+
+
+@router.post("/refresh", response_model=TokenPair, dependencies=[Depends(refresh_limiter)])
+async def refresh(payload: RefreshRequest, request: Request, uow: Uow) -> TokenPair:
+    ip, user_agent = _request_meta(request)
+    return await auth_service.rotate_refresh_token(
+        uow, payload.refresh_token, ip_address=ip, user_agent=user_agent
+    )
+
+
+@router.post("/logout", status_code=204)
+async def logout(
+    payload: LogoutRequest,
+    user: CurrentUser,
+    uow: Uow,
+    token: TokenPayload,
+) -> Response:
+    await auth_service.revoke_session(
+        uow,
+        payload.refresh_token,
+        user_id=user.id,
+        access_jti=token["jti"],
+        access_expires_at=datetime.fromtimestamp(token["exp"], UTC),
+    )
+    return Response(status_code=204)
+
+
+@router.post("/verify-email", response_model=Message)
+async def verify_email(payload: VerifyEmailRequest, uow: Uow) -> Message:
+    await auth_service.verify_email(uow, payload.token)
+    return Message(detail="E-mail verified successfully")
+
+
+@router.post("/resend-verification", response_model=Message, status_code=202)
+async def resend_verification(user: CurrentUser, uow: Uow) -> Message:
+    await auth_service.resend_verification(uow, user)
+    return Message(detail="Verification e-mail sent")
+
+
+@router.post(
+    "/forgot-password",
+    response_model=Message,
+    status_code=202,
+    dependencies=[Depends(recovery_limiter)],
+)
+async def forgot_password(payload: ForgotPasswordRequest, uow: Uow) -> Message:
+    await auth_service.request_password_reset(uow, payload.email)
+    return Message(detail="If the account exists, a reset link has been sent")
+
+
+@router.post("/reset-password", response_model=Message)
+async def reset_password(payload: ResetPasswordRequest, uow: Uow) -> Message:
+    await auth_service.reset_password(uow, payload.token, payload.new_password)
+    return Message(detail="Password updated successfully")

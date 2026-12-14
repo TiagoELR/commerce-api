@@ -1,0 +1,35 @@
+"""Import all models so metadata and Alembic autogenerate see them."""
+
+from app.db.base import Base
+from app.models.cart import Cart, CartItem
+from app.models.catalog import Category, Product
+from app.models.coupon import Coupon, CouponRedemption
+from app.models.idempotency import IdempotencyKey, StockMovement
+from app.models.order import Order, OrderItem, PaymentEvent
+from app.models.user import (
+    Address,
+    EmailVerificationToken,
+    PasswordResetToken,
+    RefreshToken,
+    User,
+)
+
+__all__ = [
+    "Address",
+    "Base",
+    "Cart",
+    "CartItem",
+    "Category",
+    "Coupon",
+    "CouponRedemption",
+    "EmailVerificationToken",
+    "IdempotencyKey",
+    "Order",
+    "OrderItem",
+    "PasswordResetToken",
+    "PaymentEvent",
+    "Product",
+    "RefreshToken",
+    "StockMovement",
+    "User",
+]

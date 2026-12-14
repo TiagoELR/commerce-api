@@ -1,0 +1,20 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: commerce-api
+spec:
+  tls:
+    - hosts:
+        - api.your-domain.com
+      secretName: commerce-api-tls
+  rules:
+    - host: api.your-domain.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: commerce-api
+                port:
+                  name: http

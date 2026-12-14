@@ -1,0 +1,104 @@
+"""Customer order endpoints with idempotent checkout."""
+
+from __future__ import annotations
+
+import hashlib
+import uuid
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Header
+from fastapi.responses import JSONResponse
+from sqlalchemy.exc import IntegrityError
+
+from app.api.deps import CurrentUser, Uow
+from app.core.errors import ConflictError, NotFoundError
+from app.core.pagination import PageParams, page_params
+from app.models.idempotency import IdempotencyKey
+from app.schemas.common import Page
+from app.schemas.order import OrderCreate, OrderCreated, OrderRead
+from app.services import orders as order_service
+
+router = APIRouter(prefix="/orders", tags=["orders"])
+
+
+def _hash_payload(payload: OrderCreate) -> str:
+    return hashlib.sha256(payload.model_dump_json().encode("utf-8")).hexdigest()
+
+
+@router.post("", response_model=OrderCreated, status_code=201)
+async def create_order(
+    payload: OrderCreate,
+    user: CurrentUser,
+    uow: Uow,
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key", max_length=120)] = None,
+) -> OrderCreated | JSONResponse:
+    record: IdempotencyKey | None = None
+    if idempotency_key:
+        request_hash = _hash_payload(payload)
+        record = await uow.idempotency.get_by_key(user.id, idempotency_key)
+        if record is not None:
+            return _replay(record, request_hash)
+        record = IdempotencyKey(user_id=user.id, key=idempotency_key, request_hash=request_hash)
+        uow.idempotency.add(record)
+        try:
+            await uow.flush()
+        except IntegrityError:
+            await uow.rollback()
+            existing = await uow.idempotency.get_by_key(user.id, idempotency_key)
+            if existing is None:  # pragma: no cover - defensive
+                raise
+            return _replay(existing, request_hash)
+
+    order, client_secret = await order_service.create_order(uow, user, payload)
+    result = OrderCreated.model_validate(order)
+    result.payment_client_secret = client_secret
+
+    if record is not None:
+        record.response_status = 201
+        record.response_body = result.model_dump(mode="json")
+        await uow.commit()
+    return result
+
+
+def _replay(record: IdempotencyKey, request_hash: str) -> JSONResponse:
+    if record.request_hash != request_hash:
+        raise ConflictError(
+            "IDEMPOTENCY_KEY_REUSED",
+            "This Idempotency-Key was used with a different payload",
+        )
+    if record.response_body is None:
+        raise ConflictError(
+            "IDEMPOTENCY_REQUEST_IN_PROGRESS", "A request with this key is in progress"
+        )
+    return JSONResponse(content=record.response_body, status_code=record.response_status or 201)
+
+
+@router.get("", response_model=Page[OrderRead])
+async def list_orders(
+    user: CurrentUser,
+    uow: Uow,
+    pagination: Annotated[PageParams, Depends(page_params)],
+) -> Page[OrderRead]:
+    rows, total = await uow.orders.list_for_user(
+        user.id, limit=pagination.limit, offset=pagination.offset
+    )
+    return Page(
+        items=[OrderRead.model_validate(row) for row in rows],
+        total=total,
+        limit=pagination.limit,
+        offset=pagination.offset,
+    )
+
+
+@router.get("/{order_id}", response_model=OrderRead)
+async def get_order(order_id: uuid.UUID, user: CurrentUser, uow: Uow) -> OrderRead:
+    order = await uow.orders.get_for_user(order_id, user.id)
+    if order is None:
+        raise NotFoundError("ORDER_NOT_FOUND", "Order not found")
+    return OrderRead.model_validate(order)
+
+
+@router.post("/{order_id}/cancel", response_model=OrderRead)
+async def cancel_order(order_id: uuid.UUID, user: CurrentUser, uow: Uow) -> OrderRead:
+    order = await order_service.cancel_order(uow, user, order_id)
+    return OrderRead.model_validate(order)

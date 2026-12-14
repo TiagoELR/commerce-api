@@ -1,0 +1,214 @@
+"""Order lifecycle: checkout, payment webhooks and stock compensation."""
+
+from __future__ import annotations
+
+import secrets
+import uuid
+from datetime import UTC, datetime
+from decimal import Decimal
+
+import structlog
+
+from app.core.errors import ConflictError, NotFoundError
+from app.db.uow import UnitOfWork
+from app.models.coupon import CouponRedemption
+from app.models.enums import CartStatus, OrderStatus
+from app.models.idempotency import StockMovement
+from app.models.order import Order, OrderItem, PaymentEvent
+from app.models.user import User
+from app.payments.registry import get_payment_provider
+from app.schemas.order import OrderCreate
+from app.services.coupons import validate_coupon
+
+logger = structlog.get_logger(__name__)
+
+ZERO = Decimal("0.00")
+
+_TRANSITIONS: dict[OrderStatus, set[OrderStatus]] = {
+    OrderStatus.PENDING_PAYMENT: {OrderStatus.PAID, OrderStatus.CANCELLED},
+    OrderStatus.PAID: {OrderStatus.SHIPPED, OrderStatus.CANCELLED},
+    OrderStatus.SHIPPED: {OrderStatus.DELIVERED},
+    OrderStatus.DELIVERED: set(),
+    OrderStatus.CANCELLED: set(),
+}
+
+
+def _order_number() -> str:
+    return f"ORD-{secrets.token_hex(5).upper()}"
+
+
+async def _restore_stock(uow: UnitOfWork, order: Order, reason: str) -> None:
+    product_ids = sorted({item.product_id for item in order.items if item.product_id})
+    products = await uow.products.get_many_for_update([pid for pid in product_ids if pid])
+    for item in order.items:
+        if item.product_id is None:
+            continue
+        product = products.get(item.product_id)
+        if product is None:
+            continue
+        product.stock += item.quantity
+        uow.stock_movements.add(
+            StockMovement(
+                product_id=product.id,
+                order_id=order.id,
+                delta=item.quantity,
+                reason=reason,
+            )
+        )
+
+
+async def create_order(uow: UnitOfWork, user: User, data: OrderCreate) -> tuple[Order, str | None]:
+    cart = await uow.carts.get_active_for_user(user.id, lock=True)
+    if cart is None or not cart.items:
+        raise ConflictError("CART_EMPTY", "Cart is empty")
+
+    products = await uow.products.get_many_for_update(
+        sorted({item.product_id for item in cart.items})
+    )
+    for item in cart.items:
+        product = products.get(item.product_id)
+        if product is None or not product.is_active:
+            raise ConflictError(
+                "PRODUCT_UNAVAILABLE", "One or more products are no longer available"
+            )
+        if item.quantity > product.stock:
+            raise ConflictError(
+                "INSUFFICIENT_STOCK",
+                f"Only {product.stock} unit(s) of '{product.name}' available",
+            )
+
+    subtotal = sum(
+        (products[item.product_id].price * item.quantity for item in cart.items),
+        ZERO,
+    )
+    coupon, discount = await validate_coupon(uow, data.coupon_code, subtotal)
+    shipping_total = ZERO
+    total = subtotal - discount + shipping_total
+    provider = get_payment_provider()
+
+    order = Order(
+        number=_order_number(),
+        user_id=user.id,
+        status=OrderStatus.PENDING_PAYMENT,
+        subtotal=subtotal,
+        discount_total=discount,
+        shipping_total=shipping_total,
+        total=total,
+        currency=products[cart.items[0].product_id].currency,
+        coupon_id=coupon.id if coupon else None,
+        shipping_address=data.shipping_address.model_dump(),
+        payment_provider=provider.name,
+    )
+    for item in cart.items:
+        product = products[item.product_id]
+        order.items.append(
+            OrderItem(
+                product_id=product.id,
+                sku=product.sku,
+                name=product.name,
+                unit_price=product.price,
+                quantity=item.quantity,
+                line_total=product.price * item.quantity,
+            )
+        )
+    uow.orders.add(order)
+    await uow.flush()
+
+    for item in cart.items:
+        product = products[item.product_id]
+        product.stock -= item.quantity
+        uow.stock_movements.add(
+            StockMovement(
+                product_id=product.id,
+                order_id=order.id,
+                delta=-item.quantity,
+                reason="order_created",
+            )
+        )
+
+    if coupon is not None:
+        coupon.uses += 1
+        uow.coupons.add_redemption(
+            CouponRedemption(
+                coupon_id=coupon.id,
+                order_id=order.id,
+                user_id=user.id,
+                amount=discount,
+            )
+        )
+
+    cart.status = CartStatus.CHECKED_OUT
+
+    intent = await provider.create_payment(
+        order_number=order.number,
+        amount=order.total,
+        currency=order.currency,
+        customer_email=user.email,
+    )
+    order.payment_reference = intent.reference
+    await uow.commit()
+    logger.info("order_created", order_id=str(order.id), number=order.number, total=str(total))
+    return order, intent.client_secret
+
+
+async def cancel_order(uow: UnitOfWork, user: User, order_id: uuid.UUID) -> Order:
+    order = await uow.orders.get_for_user(order_id, user.id)
+    if order is None:
+        raise NotFoundError("ORDER_NOT_FOUND", "Order not found")
+    if order.status is not OrderStatus.PENDING_PAYMENT:
+        raise ConflictError(
+            "ORDER_CANNOT_BE_CANCELLED", "Only orders awaiting payment can be cancelled"
+        )
+    order.status = OrderStatus.CANCELLED
+    order.cancelled_at = datetime.now(UTC)
+    await _restore_stock(uow, order, "order_cancelled")
+    await uow.commit()
+    return order
+
+
+async def handle_payment_webhook(
+    uow: UnitOfWork, provider_name: str, payload: bytes, signature: str | None
+) -> bool:
+    provider = get_payment_provider(provider_name)
+    event = provider.parse_webhook(payload, signature)
+
+    if await uow.payment_events.exists(provider.name, event.id):
+        return False
+    uow.payment_events.add(
+        PaymentEvent(provider=provider.name, event_id=event.id, payload=event.raw)
+    )
+
+    order = await uow.orders.get_by_payment_reference(event.reference)
+    if order is None:
+        logger.warning("webhook_order_not_found", reference=event.reference)
+        await uow.commit()
+        return True
+
+    if event.type == "payment.succeeded" and order.status is OrderStatus.PENDING_PAYMENT:
+        order.status = OrderStatus.PAID
+        order.paid_at = datetime.now(UTC)
+    elif event.type == "payment.failed" and order.status is OrderStatus.PENDING_PAYMENT:
+        order.status = OrderStatus.CANCELLED
+        order.cancelled_at = datetime.now(UTC)
+        await _restore_stock(uow, order, "payment_failed")
+
+    await uow.commit()
+    return True
+
+
+async def update_order_status(uow: UnitOfWork, order: Order, target: OrderStatus) -> Order:
+    if target is order.status:
+        return order
+    if target not in _TRANSITIONS[order.status]:
+        raise ConflictError(
+            "INVALID_STATUS_TRANSITION",
+            f"Cannot transition from {order.status.value} to {target.value}",
+        )
+    if target is OrderStatus.CANCELLED:
+        order.cancelled_at = datetime.now(UTC)
+        await _restore_stock(uow, order, "order_cancelled_by_admin")
+    if target is OrderStatus.PAID:
+        order.paid_at = datetime.now(UTC)
+    order.status = target
+    await uow.commit()
+    return order

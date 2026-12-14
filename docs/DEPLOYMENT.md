@@ -1,0 +1,137 @@
+# Plano de implantação
+
+## 0. Pré-requisitos
+
+- Cluster Kubernetes 1.28+ com ingress-nginx, metrics-server e (recomendado)
+  cert-manager.
+- PostgreSQL 16 gerenciado (RDS/Cloud SQL/CNPG) com backup PITR.
+- Redis 7 gerenciado (ElastiCache/Memorystore) com autenticação/TLS.
+- Registry de imagens (GHCR) e acesso do cluster ao registry.
+- Domínio e certificado TLS.
+
+## 1. Preparação (uma vez)
+
+```bash
+# 1.1 Segredos (nunca commitar)
+kubectl create namespace commerce
+kubectl -n commerce create secret generic commerce-api-secrets \
+  --from-literal=SECRET_KEY="$(openssl rand -base64 48)" \
+  --from-literal=DATABASE_URL="postgresql+asyncpg://user:pass@host:5432/commerce" \
+  --from-literal=REDIS_URL="rediss://:pass@host:6379/0" \
+  --from-literal=PAYMENT_WEBHOOK_SECRET="$(openssl rand -hex 32)" \
+  --from-literal=SMTP_USER="..." \
+  --from-literal=SMTP_PASSWORD="..."
+
+# 1.2 Ajuste configmap/ingress/hosts do overlay
+$EDITOR deploy/k8s/base/configmap.yaml
+$EDITOR deploy/k8s/overlays/production/patch-ingress.yaml
+
+# 1.3 Valide os manifests
+kubectl kustomize deploy/k8s/overlays/production | kubectl apply --dry-run=server -f -
+```
+
+> Em produção use External Secrets/Sealed Secrets/Vault. O arquivo
+> `secret.example.yaml` é apenas referência.
+
+## 2. Banco e migrações
+
+1. Provisione o banco e o usuário da aplicação com privilégios apenas no schema
+   `public` do banco `commerce`.
+2. Habilite backup automático + PITR e teste uma restauração antes do go-live.
+3. Aplique migrações como Job, **antes** do rollout:
+
+```bash
+kubectl -n commerce delete job commerce-api-migrate --ignore-not-found
+kubectl kustomize deploy/k8s/overlays/production | kubectl apply -f -
+kubectl -n commerce wait --for=condition=complete job/commerce-api-migrate --timeout=300s
+```
+
+Regras: migrações devem ser compatíveis com a versão anterior (expand/contract).
+Nunca remova colunas no mesmo release que deixa de usá-las.
+
+## 3. Build e publicação
+
+```bash
+docker build -t ghcr.io/your-org/commerce-api:0.1.0 .
+docker push ghcr.io/your-org/commerce-api:0.1.0
+```
+
+O CI (`.github/workflows/ci.yml`) roda lint, tipos, migrações, testes e build;
+em `main`/tags publica a imagem. Faça scan da imagem (Trivy/Grype) antes do
+deploy.
+
+## 4. Rollout
+
+```bash
+kubectl -n commerce apply -k deploy/k8s/overlays/production
+kubectl -n commerce rollout status deployment/commerce-api --timeout=300s
+```
+
+Estratégia: `maxUnavailable: 0`, `maxSurge: 1`, `preStop` de 5 s e grace period
+de 30 s para drenar conexões. O readiness só libera tráfego com Postgres OK.
+
+## 5. Verificação pós-deploy
+
+```bash
+kubectl -n commerce get pods,hpa,pdb
+kubectl -n commerce port-forward svc/commerce-api 8000:80 &
+curl -fsS localhost:8000/health/ready | jq
+curl -fsS localhost:8000/metrics | head
+# smoke test autenticado
+curl -fsS -X POST https://api.your-domain.com/api/v1/auth/register \
+  -H 'Content-Type: application/json' \
+  -d '{"email":"smoke@example.com","password":"Str0ng-Password-123","full_name":"Smoke"}'
+```
+
+Checklist: erro 5xx < 0,1%, p95 < 300 ms, HPA estável, sem restarts, logs JSON
+sem stack traces, fila de webhooks sendo processada e duplicatas ignoradas.
+
+## 6. Rollback
+
+1. `kubectl -n commerce rollout undo deployment/commerce-api` (imagem anterior).
+2. Migrações: mantenha compatibilidade para não precisar de downgrade. Se
+   inevitável, `alembic downgrade -1` exige janela e backup verificado.
+3. Se o problema for de dados, restaure PITR para uma instância nova e aponte o
+   `DATABASE_URL` — nunca sobrescreva o banco atual.
+
+## 7. Operação contínua
+
+| Item | Meta |
+|---|---|
+| Disponibilidade | 99,9% |
+| p95 latência | < 300 ms (leitura), < 800 ms (checkout) |
+| RPO / RTO | 5 min / 30 min |
+| Réplicas mínimas | 3 (produção 4) |
+| Pool DB total | pods × (`DB_POOL_SIZE` + `DB_MAX_OVERFLOW`) < `max_connections` |
+
+Alertas recomendados:
+
+- `5xx rate > 1%` por 5 min;
+- `p95 > 1s` por 10 min;
+- `readiness` falhando / pods reiniciando;
+- conexões Postgres > 80% do limite;
+- Redis indisponível > 5 min (rate limit degradado);
+- Job de migração falhando;
+- backlog de webhooks (eventos recebidos vs. pedidos pagos).
+
+## 8. Segurança operacional
+
+- Rotacione `SECRET_KEY` com janela de dupla validação (emitir novos tokens e
+  aceitar antigos até expirarem) ou force re-login.
+- Rotacione credenciais de banco/Redis via secret manager.
+- Restrinja `/metrics` e `/docs` (docs já desabilitado em produção).
+- Mantenha NetworkPolicy ativa: apenas o ingress acessa o pod; saída somente
+  para DNS, Postgres e Redis.
+- Rode `pip-audit`/Trivy no CI e atualize dependências mensalmente.
+- Teste restore de backup trimestralmente e o fluxo de rollback em staging.
+
+## 9. Capacidade inicial sugerida
+
+| Recurso | Requests | Limits |
+|---|---|---|
+| API | 250m / 256Mi | 1 CPU / 512Mi |
+| Postgres | 2 vCPU / 8 GB | conexões via pooler |
+| Redis | 1 GB | `allkeys-lru` |
+
+Ajuste com base em carga real; o HPA escala de 4→30 pods em produção e o PDB
+mantém no mínimo 2 disponíveis durante manutenção.

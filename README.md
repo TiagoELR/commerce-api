@@ -1,0 +1,135 @@
+# Commerce API
+
+API REST de e-commerce em **FastAPI**, assíncrona, preparada para produção em
+Kubernetes. Autenticação completa (Argon2id, JWT access + refresh com rotação e
+detecção de reuso), catálogo, estoque, carrinho, cupons, pedidos, pagamentos
+plugáveis e webhooks idempotentes.
+
+## Stack
+
+| Camada | Tecnologia |
+|---|---|
+| HTTP | FastAPI + Uvicorn |
+| Dados | PostgreSQL 16 + SQLAlchemy 2 (async) + asyncpg |
+| Migrações | Alembic |
+| Cache/rate limit | Redis 7 |
+| Auth | Argon2id, JWT HS256, refresh tokens opacos com hash SHA-256 |
+| Observabilidade | structlog (JSON), Prometheus, request-id, probes |
+| Testes | pytest + pytest-asyncio + httpx + fakeredis |
+| Deploy | Docker multi-stage, Kubernetes (Kustomize), GitHub Actions |
+
+## Estrutura
+
+```
+app/
+  api/          rotas HTTP (v1), dependências e RBAC
+  core/         config, segurança, erros, logging, rate limit
+  db/           engine, sessão, Unit of Work
+  models/       entidades SQLAlchemy
+  repositories/ acesso a dados (Repository pattern)
+  services/     regras de negócio e transações
+  schemas/      contratos Pydantic
+  payments/     interface de provedor + implementação fake assinada
+  cli.py        bootstrap de administradores
+migrations/     migrações Alembic
+tests/          testes de integração e unitários
+deploy/k8s/     manifests base + overlay de produção
+docs/           arquitetura, segurança e plano de implantação
+```
+
+## Rodando localmente
+
+Pré-requisitos: Docker + Docker Compose.
+
+```bash
+cp .env.example .env
+# gere um segredo real para SECRET_KEY
+python3 -c "import secrets; print(secrets.token_urlsafe(48))"
+docker compose up --build
+```
+
+- API: http://localhost:8000
+- Swagger: http://localhost:8000/docs
+- Métricas: http://localhost:8000/metrics
+
+O container aplica `alembic upgrade head` antes de subir a API. Crie o primeiro
+administrador:
+
+```bash
+docker compose exec api python -m app.cli create-admin --email admin@example.com
+```
+
+### Sem Docker
+
+```bash
+python3 -m venv .venv && source .venv/bin/activate
+pip install -e ".[dev]"
+cp .env.example .env            # ajuste DATABASE_URL e REDIS_URL
+alembic upgrade head
+uvicorn app.main:app --reload
+```
+
+## Testes
+
+Os testes exigem PostgreSQL. O banco padrão é
+`commerce_test` em `localhost:5432` (criado pelo `docker/postgres/init.sql`).
+
+```bash
+# com o compose no ar:
+pytest -q
+
+# ou aponte para outro banco de teste:
+TEST_DATABASE_URL=postgresql+asyncpg://user:pass@host:5432/commerce_test pytest -q
+```
+
+Cobertura atual: fluxo de cadastro/verificação/login, rotação e reuso de refresh,
+logout com denylist, reset de senha, RBAC, CRUD de catálogo, carrinho, checkout
+com cupom, baixa/restauração de estoque, webhook assinado e idempotência de
+checkout.
+
+## Endpoints principais
+
+| Método | Rota | Descrição |
+|---|---|---|
+| POST | `/api/v1/auth/register` | Cadastro (envia verificação) |
+| POST | `/api/v1/auth/login` | Login (exige e-mail verificado) |
+| POST | `/api/v1/auth/refresh` | Rotação do refresh token |
+| POST | `/api/v1/auth/logout` | Revoga família + access token |
+| POST | `/api/v1/auth/forgot-password` | Solicita reset (resposta neutra) |
+| POST | `/api/v1/auth/reset-password` | Redefine senha |
+| GET | `/api/v1/users/me` | Perfil autenticado |
+| GET | `/api/v1/products` | Catálogo com busca/paginação |
+| GET | `/api/v1/cart` | Carrinho atual |
+| POST | `/api/v1/cart/items` | Adiciona item |
+| POST | `/api/v1/orders` | Checkout (aceita `Idempotency-Key`) |
+| POST | `/api/v1/webhooks/payments/{provider}` | Webhook assinado |
+| GET | `/api/v1/admin/orders` | Listagem administrativa |
+| GET | `/health/live` · `/health/ready` | Probes |
+
+Erros seguem **RFC 9457** (`application/problem+json`) com `code`, `request_id`
+e, em validação, a lista `errors`.
+
+## Decisões relevantes
+
+- **Repository + Unit of Work**: rotas não conhecem SQL; serviços controlam a
+  transação; o UoW faz rollback automático em exceções.
+- **Estoque sem overselling**: linhas de produto são travadas com
+  `SELECT ... FOR UPDATE` em ordem determinística antes do checkout.
+- **Refresh rotation com reuse detection**: reutilizar um token revogado revoga
+  toda a família. Access tokens revogados vão para denylist no Redis até expirar.
+- **Idempotência**: `Idempotency-Key` no checkout grava a resposta e impede
+  pedidos duplicados; webhooks têm unicidade por `(provider, event_id)`.
+- **Pagamentos plugáveis**: `PaymentProvider` isola o provedor. O provider
+  `fake` assina webhooks com HMAC-SHA256, exercitando o fluxo real.
+- **Falha aberta controlada**: indisponibilidade do Redis degrada rate limit e
+  denylist, mas não derruba a API; o Postgres é dependência dura.
+
+## Documentação
+
+- [Arquitetura](docs/ARCHITECTURE.md)
+- [Plano de implantação](docs/DEPLOYMENT.md)
+- [Segurança](docs/SECURITY.md)
+
+## Licença
+
+Proprietário — ajuste conforme o uso do projeto.
