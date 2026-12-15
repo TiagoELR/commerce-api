@@ -61,10 +61,12 @@ carrinho → trava carrinho (FOR UPDATE)
 
 O pagamento é confirmado por webhook:
 
-- assinatura HMAC validada antes de qualquer efeito;
+- o provedor valida a assinatura antes de qualquer efeito e normaliza o evento
+  para `PaymentEventType` (`SUCCEEDED`, `FAILED`, `REFUNDED`, `IGNORED`);
+- provedores são plugins registrados (`ProviderSpec`) e expõem capacidades
+  (Pix, refund) via `GET /api/v1/payments/providers`;
 - unicidade `(provider, event_id)` garante idempotência mesmo com reentrega;
-- `payment.succeeded` → `paid`; `payment.failed` → `cancelled` + reposição de
-  estoque;
+- evento `SUCCEEDED` → `paid`; `FAILED` → `cancelled` + reposição de estoque;
 - cancelamento por cliente/admin também repõe estoque com trilha de auditoria.
 
 ## Modelo de dados (resumo)

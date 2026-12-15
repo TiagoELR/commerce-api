@@ -75,6 +75,22 @@ class InvalidSignatureError(AppError):
         super().__init__("INVALID_SIGNATURE", "Webhook signature is invalid", status_code=401)
 
 
+class PaymentProviderError(AppError):
+    """Upstream provider failed or is unreachable (safe to retry webhooks)."""
+
+    def __init__(self, message: str = "Payment provider is unavailable") -> None:
+        super().__init__("PAYMENT_PROVIDER_ERROR", message, status_code=502)
+
+
+class UnsupportedPaymentOperation(AppError):
+    def __init__(self, operation: str) -> None:
+        super().__init__(
+            "UNSUPPORTED_PAYMENT_OPERATION",
+            f"The configured payment provider does not support {operation}",
+            status_code=501,
+        )
+
+
 def _problem(
     request: Request,
     *,

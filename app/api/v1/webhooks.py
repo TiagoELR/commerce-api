@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Header, Request
+from fastapi import APIRouter, Request
 
 from app.api.deps import Uow
 from app.core.errors import AppError
@@ -18,12 +18,11 @@ async def payment_webhook(
     provider_name: str,
     request: Request,
     uow: Uow,
-    signature: str | None = Header(default=None, alias="X-Webhook-Signature"),
 ) -> Message:
     payload = await request.body()
     try:
         processed = await order_service.handle_payment_webhook(
-            uow, provider_name, payload, signature
+            uow, provider_name, payload, request.headers
         )
     except AppError as exc:
         PAYMENT_WEBHOOKS.labels(provider=provider_name, result=exc.code.lower()).inc()

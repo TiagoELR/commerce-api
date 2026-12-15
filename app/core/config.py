@@ -57,6 +57,9 @@ class Settings(BaseSettings):
 
     payment_provider: str = "fake"
     payment_webhook_secret: SecretStr = SecretStr("dev-webhook-secret")
+    # Provider-specific runtime options as JSON, e.g. '{"api_base":"https://..."}'.
+    # Put real credentials in a Secret and keep them out of version control.
+    payment_provider_options: dict[str, str] = {}
     currency: str = "BRL"
 
     email_backend: Literal["console", "smtp"] = "console"

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import secrets
 import uuid
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from decimal import Decimal
 
@@ -17,6 +18,7 @@ from app.models.enums import CartStatus, OrderStatus
 from app.models.idempotency import StockMovement
 from app.models.order import Order, OrderItem, PaymentEvent
 from app.models.user import User
+from app.payments.base import PaymentEventType
 from app.payments.registry import get_payment_provider
 from app.schemas.order import OrderCreate
 from app.services.coupons import validate_coupon
@@ -170,10 +172,13 @@ async def cancel_order(uow: UnitOfWork, user: User, order_id: uuid.UUID) -> Orde
 
 
 async def handle_payment_webhook(
-    uow: UnitOfWork, provider_name: str, payload: bytes, signature: str | None
+    uow: UnitOfWork,
+    provider_name: str,
+    payload: bytes,
+    headers: Mapping[str, str],
 ) -> bool:
     provider = get_payment_provider(provider_name)
-    event = provider.parse_webhook(payload, signature)
+    event = provider.parse_webhook(payload, headers)
 
     if await uow.payment_events.exists(provider.name, event.id):
         PAYMENT_WEBHOOKS.labels(provider=provider.name, result="duplicate").inc()
@@ -189,18 +194,24 @@ async def handle_payment_webhook(
         PAYMENT_WEBHOOKS.labels(provider=provider.name, result="orphan").inc()
         return True
 
-    if event.type == "payment.succeeded" and order.status is OrderStatus.PENDING_PAYMENT:
+    if event.type is PaymentEventType.SUCCEEDED and order.status is OrderStatus.PENDING_PAYMENT:
         order.status = OrderStatus.PAID
         order.paid_at = datetime.now(UTC)
         ORDERS_PAID.labels(currency=order.currency).inc()
         outcome = "paid"
-    elif event.type == "payment.failed" and order.status is OrderStatus.PENDING_PAYMENT:
+    elif event.type is PaymentEventType.FAILED and order.status is OrderStatus.PENDING_PAYMENT:
         order.status = OrderStatus.CANCELLED
         order.cancelled_at = datetime.now(UTC)
         await _restore_stock(uow, order, "payment_failed")
         outcome = "failed"
     else:
         outcome = "ignored"
+        logger.info(
+            "webhook_event_ignored",
+            provider=provider.name,
+            event_type=event.raw_type or str(event.type),
+            order_status=order.status.value,
+        )
 
     await uow.commit()
     PAYMENT_WEBHOOKS.labels(provider=provider.name, result=outcome).inc()

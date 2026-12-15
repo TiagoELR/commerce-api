@@ -115,6 +115,7 @@ checkout.
 | GET | `/api/v1/cart` | Carrinho atual |
 | POST | `/api/v1/cart/items` | Adiciona item |
 | POST | `/api/v1/orders` | Checkout (aceita `Idempotency-Key`) |
+| GET | `/api/v1/payments/providers` | Provedores e capacidades (Pix/refund) |
 | POST | `/api/v1/webhooks/payments/{provider}` | Webhook assinado |
 | GET | `/api/v1/admin/orders` | Listagem administrativa |
 | GET | `/health/live` · `/health/ready` | Probes |
@@ -132,8 +133,10 @@ e, em validação, a lista `errors`.
   toda a família. Access tokens revogados vão para denylist no Redis até expirar.
 - **Idempotência**: `Idempotency-Key` no checkout grava a resposta e impede
   pedidos duplicados; webhooks têm unicidade por `(provider, event_id)`.
-- **Pagamentos plugáveis**: `PaymentProvider` isola o provedor. O provider
-  `fake` assina webhooks com HMAC-SHA256, exercitando o fluxo real.
+- **Pagamentos plugáveis**: contrato tipado com eventos canônicos, capacidades
+  e registro por plugin (`app/payments/registry.py`). O provider `fake` assina
+  webhooks com HMAC-SHA256 e serve de referência; um gateway real entra sem
+  alterar o serviço de pedidos.
 - **Falha aberta controlada**: indisponibilidade do Redis degrada rate limit e
   denylist, mas não derruba a API; o Postgres é dependência dura.
 - **Efeitos assíncronos confiáveis**: e-mails são gravados no outbox na mesma
@@ -163,6 +166,7 @@ parados, conforme `CLEANUP_*_DAYS`.
 - [Plano de implantação](docs/DEPLOYMENT.md) (inclui deploy local em Kubernetes)
 - [Segurança](docs/SECURITY.md)
 - [Observabilidade](docs/OBSERVABILITY.md)
+- [Pagamentos](docs/PAYMENTS.md)
 
 ## Licença
 
