@@ -15,6 +15,7 @@ plugáveis e webhooks idempotentes.
 | Cache/rate limit | Redis 7 |
 | Auth | Argon2id, JWT HS256, refresh tokens opacos com hash SHA-256 |
 | Observabilidade | structlog (JSON + trace_id), Prometheus (HTTP/negócio/pool), OpenTelemetry (OTLP), Sentry |
+| Assincronia | Outbox transacional + worker com retry/backoff + CronJob de retenção |
 | Testes | pytest + pytest-asyncio + httpx + fakeredis |
 | Deploy | Docker multi-stage, Kubernetes (Kustomize), GitHub Actions |
 
@@ -30,7 +31,8 @@ app/
   services/     regras de negócio e transações
   schemas/      contratos Pydantic
   payments/     interface de provedor + implementação fake assinada
-  cli.py        bootstrap de administradores
+  cli.py        bootstrap de administradores e rotina de limpeza
+  worker.py     consumidor do outbox (e-mail com retry/backoff)
 migrations/     migrações Alembic
 tests/          testes de integração e unitários
 deploy/k8s/     manifests base + overlays
@@ -134,12 +136,33 @@ e, em validação, a lista `errors`.
   `fake` assina webhooks com HMAC-SHA256, exercitando o fluxo real.
 - **Falha aberta controlada**: indisponibilidade do Redis degrada rate limit e
   denylist, mas não derruba a API; o Postgres é dependência dura.
+- **Efeitos assíncronos confiáveis**: e-mails são gravados no outbox na mesma
+  transação do cadastro/reset e entregues por um worker com retry exponencial,
+  dead-letter e `FOR UPDATE SKIP LOCKED` (várias réplicas sem duplicidade).
+
+## Assincronia e retenção
+
+Com `EMAIL_DELIVERY=outbox` (padrão no Kubernetes), a API apenas grava o
+payload em `outbox_messages`; o `commerce-worker` entrega com até 5 tentativas
+(backoff `2^n`, teto de 5 min) e marca `failed` ao esgotar. Mensagens presas em
+`processing` (worker morto) voltam para `pending` após o visibility timeout.
+
+```bash
+# local: worker e limpeza
+make worker
+make cleanup
+```
+
+A limpeza diária (`python -m app.cli cleanup`) remove tokens expirados,
+idempotency keys antigas, outbox já entregue/morto e abandona/esvazia carrinhos
+parados, conforme `CLEANUP_*_DAYS`.
 
 ## Documentação
 
 - [Arquitetura](docs/ARCHITECTURE.md)
 - [Plano de implantação](docs/DEPLOYMENT.md) (inclui deploy local em Kubernetes)
 - [Segurança](docs/SECURITY.md)
+- [Observabilidade](docs/OBSERVABILITY.md)
 
 ## Licença
 

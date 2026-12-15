@@ -3,13 +3,20 @@
 from __future__ import annotations
 
 import uuid
-from typing import Generic, TypeVar
+from typing import Any, Generic, TypeVar, cast
 
+from sqlalchemy import Result
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.base import Base
 
 ModelT = TypeVar("ModelT", bound=Base)
+
+
+def affected_rows(result: Result[Any]) -> int:
+    """Row count for DELETE/UPDATE; the object is a CursorResult at runtime."""
+    return int(cast(CursorResult[Any], result).rowcount or 0)
 
 
 class BaseRepository(Generic[ModelT]):

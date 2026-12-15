@@ -1,0 +1,262 @@
+"""Transactional outbox: enqueue, delivery, retry/dead-letter and retention."""
+
+from __future__ import annotations
+
+import uuid
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from httpx import AsyncClient
+from sqlalchemy import select, update
+
+from app.core.config import get_settings
+from app.db.session import SessionFactory
+from app.models.cart import Cart
+from app.models.enums import CartStatus
+from app.models.idempotency import IdempotencyKey
+from app.models.outbox import OutboxMessage
+from app.models.user import (
+    EmailVerificationToken,
+    PasswordResetToken,
+    RefreshToken,
+    User,
+)
+from app.repositories.outbox import FAILED, PENDING, SENT, OutboxRepository
+from app.services.maintenance import run_cleanup
+from app.services.outbox import (
+    TOPIC_RECOVERY,
+    TOPIC_VERIFICATION,
+    dispatch_batch,
+)
+from app.worker import run as worker_run
+from tests.helpers import API, register
+
+
+@pytest.fixture
+def outbox_delivery(monkeypatch):
+    """Switch e-mail delivery to the outbox for the duration of a test."""
+    with monkeypatch.context() as patch:
+        patch.setenv("EMAIL_DELIVERY", "outbox")
+        get_settings.cache_clear()
+        yield
+    get_settings.cache_clear()
+
+
+async def _messages() -> list[OutboxMessage]:
+    async with SessionFactory() as session:
+        return list((await session.scalars(select(OutboxMessage))).all())
+
+
+async def test_registration_enqueues_and_worker_delivers(
+    client: AsyncClient, outbox_delivery: None, monkeypatch
+) -> None:
+    sent: dict[str, str] = {}
+
+    async def capture(to: str, token: str) -> None:
+        sent["to"] = to
+        sent["token"] = token
+
+    monkeypatch.setattr("app.services.outbox.send_verification_email", capture)
+
+    await register(client)
+    messages = await _messages()
+    assert len(messages) == 1
+    assert messages[0].topic == TOPIC_VERIFICATION
+    assert messages[0].status == PENDING
+    assert sent == {}  # nothing is sent inside the request
+
+    assert await dispatch_batch() == 1
+
+    messages = await _messages()
+    assert messages[0].status == SENT
+    assert messages[0].attempts == 1
+    assert messages[0].processed_at is not None
+    assert sent["to"] == "customer@example.com"
+
+    response = await client.post(f"{API}/auth/verify-email", json={"token": sent["token"]})
+    assert response.status_code == 200
+
+
+async def test_outbox_retries_then_dead_letters(outbox_delivery: None, monkeypatch) -> None:
+    async with SessionFactory() as session:
+        repo = OutboxRepository(session)
+        await repo.enqueue(
+            topic=TOPIC_VERIFICATION,
+            payload={"to": "retry@example.com", "token": "t0ken"},
+        )
+        await session.commit()
+        message_id = (await session.scalars(select(OutboxMessage.id))).one()
+
+    async def boom(_to: str, _token: str) -> None:
+        raise RuntimeError("smtp down")
+
+    monkeypatch.setattr("app.services.outbox.send_verification_email", boom)
+
+    assert await dispatch_batch() == 1
+    [message] = await _messages()
+    assert message.status == PENDING
+    assert message.attempts == 1
+    assert message.available_at > datetime.now(UTC)
+    assert "smtp down" in (message.last_error or "")
+
+    # Make the message due again with a one-retry budget left.
+    async with SessionFactory() as session:
+        await session.execute(
+            update(OutboxMessage)
+            .where(OutboxMessage.id == message_id)
+            .values(max_attempts=2, available_at=datetime.now(UTC))
+        )
+        await session.commit()
+
+    assert await dispatch_batch() == 1
+    [message] = await _messages()
+    assert message.status == FAILED
+    assert message.attempts == 2
+    assert message.processed_at is not None
+
+    # A dead-lettered message is never claimed again.
+    assert await dispatch_batch() == 0
+
+
+async def test_stale_processing_messages_are_requeued(outbox_delivery: None) -> None:
+    async with SessionFactory() as session:
+        repo = OutboxRepository(session)
+        message = await repo.enqueue(
+            topic=TOPIC_VERIFICATION,
+            payload={"to": "stale@example.com", "token": "t"},
+        )
+        await session.commit()
+        message.status = "processing"
+        message.available_at = datetime.now(UTC) - timedelta(hours=1)
+        await session.commit()
+        message_id = message.id
+
+    assert await dispatch_batch() == 1
+    async with SessionFactory() as session:
+        refreshed = await session.get(OutboxMessage, message_id)
+    assert refreshed is not None
+    assert refreshed.status == SENT
+
+
+async def test_cleanup_prunes_old_rows(outbox_delivery: None) -> None:
+    now = datetime.now(UTC)
+    old = now - timedelta(days=60)
+
+    async with SessionFactory() as session:
+        user = User(
+            email="cleanup@example.com",
+            hashed_password="x",
+            full_name="Cleanup",
+        )
+        session.add(user)
+        await session.flush()
+        session.add_all(
+            [
+                EmailVerificationToken(
+                    user_id=user.id,
+                    token_hash="a" * 64,
+                    expires_at=now - timedelta(days=30),
+                ),
+                PasswordResetToken(
+                    user_id=user.id,
+                    token_hash="b" * 64,
+                    expires_at=now - timedelta(days=30),
+                ),
+                RefreshToken(
+                    user_id=user.id,
+                    token_hash="c" * 64,
+                    family_id=uuid.uuid4(),
+                    expires_at=now - timedelta(days=30),
+                ),
+                IdempotencyKey(
+                    user_id=user.id,
+                    key="old-key",
+                    request_hash="d" * 64,
+                    created_at=old,
+                ),
+                OutboxMessage(
+                    topic=TOPIC_VERIFICATION,
+                    payload={},
+                    status=SENT,
+                    created_at=old,
+                ),
+                OutboxMessage(
+                    topic=TOPIC_VERIFICATION,
+                    payload={},
+                    status=PENDING,
+                    created_at=old,
+                ),
+                Cart(
+                    user_id=user.id,
+                    status=CartStatus.ACTIVE,
+                    created_at=old,
+                    updated_at=old,
+                ),
+            ]
+        )
+        await session.commit()
+
+    summary = await run_cleanup(now=now)
+    assert summary == {
+        "email_verification_tokens": 1,
+        "password_reset_tokens": 1,
+        "refresh_tokens": 1,
+        "idempotency_keys": 1,
+        "outbox_messages": 1,
+        "carts_abandoned": 1,
+        "empty_carts_deleted": 1,
+    }
+
+    async with SessionFactory() as session:
+        remaining_outbox = list((await session.scalars(select(OutboxMessage))).all())
+        remaining_carts = list((await session.scalars(select(Cart))).all())
+    assert [m.status for m in remaining_outbox] == [PENDING]
+    assert remaining_carts == []
+
+
+async def test_cleanup_keeps_fresh_rows() -> None:
+    summary = await run_cleanup()
+    assert summary == {
+        "email_verification_tokens": 0,
+        "password_reset_tokens": 0,
+        "refresh_tokens": 0,
+        "idempotency_keys": 0,
+        "outbox_messages": 0,
+        "carts_abandoned": 0,
+        "empty_carts_deleted": 0,
+    }
+
+
+async def test_worker_once_drains_and_exits(monkeypatch) -> None:
+    calls: list[int] = []
+
+    async def fake_dispatch() -> int:
+        calls.append(1)
+        return 0
+
+    async def noop() -> None:
+        return None
+
+    monkeypatch.setattr("app.worker.dispatch_batch", fake_dispatch)
+    monkeypatch.setattr("app.worker.dispose_engine", noop)
+
+    await worker_run(once=True)
+    assert calls == [1]
+
+
+async def test_password_reset_uses_outbox(
+    client: AsyncClient, outbox_delivery: None, monkeypatch
+) -> None:
+    async def unexpected(_to: str, _token: str) -> None:
+        raise AssertionError("sync sender must not be used in outbox mode")
+
+    monkeypatch.setattr("app.services.auth.send_password_reset_email", unexpected)
+
+    await register(client)
+    response = await client.post(
+        f"{API}/auth/forgot-password", json={"email": "customer@example.com"}
+    )
+    assert response.status_code == 202
+
+    topics = [m.topic for m in await _messages()]
+    assert topics.count(TOPIC_RECOVERY) == 1

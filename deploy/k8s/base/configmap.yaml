@@ -17,6 +17,16 @@ data:
   EMAIL_BACKEND: "smtp"
   EMAIL_FROM: "no-reply@example.com"
   FRONTEND_URL: "https://www.example.com"
+  # outbox: API only enqueues; commerce-worker delivers with retry/backoff.
+  EMAIL_DELIVERY: "outbox"
+  OUTBOX_POLL_SECONDS: "2"
+  OUTBOX_BATCH_SIZE: "20"
+  OUTBOX_MAX_ATTEMPTS: "5"
+  OUTBOX_VISIBILITY_TIMEOUT_SECONDS: "300"
+  WORKER_METRICS_PORT: "9100"
+  CLEANUP_IDEMPOTENCY_DAYS: "7"
+  CLEANUP_OUTBOX_DAYS: "30"
+  CLEANUP_CART_DAYS: "30"
   # Keep in sync with your real origins; JSON array.
   CORS_ORIGINS: '["https://www.example.com"]'
   # Must include the host used in Ingress and in probe Host headers.

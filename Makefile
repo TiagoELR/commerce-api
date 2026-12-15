@@ -1,7 +1,7 @@
 .DEFAULT_GOAL := help
 UV ?= uv
 
-.PHONY: help install run test cov lint fmt type migrate revision up down logs admin lock audit k8s-forward k8s-deploy k8s-status
+.PHONY: help install run worker cleanup test cov lint fmt type migrate revision up down logs admin lock audit k8s-forward k8s-deploy k8s-status
 
 help:
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "%-12s %s\n", $$1, $$2}'
@@ -11,6 +11,12 @@ install: ## Install package with dev dependencies from uv.lock
 
 run: ## Run API with autoreload
 	$(UV) run uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
+
+worker: ## Run the outbox worker (EMAIL_DELIVERY=outbox)
+	$(UV) run python -m app.worker
+
+cleanup: ## Apply retention (tokens, keys, carts, outbox)
+	$(UV) run python -m app.cli cleanup
 
 test: ## Run test suite (uses TEST_DATABASE_URL or commerce_test on :5432)
 	$(UV) run pytest -q

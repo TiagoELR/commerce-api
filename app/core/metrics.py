@@ -40,6 +40,11 @@ AUTH_REQUESTS = Counter(
     "Authentication requests by action and outcome",
     ["action", "result"],
 )
+OUTBOX_MESSAGES = Counter(
+    "commerce_outbox_messages_total",
+    "Outbox delivery outcomes",
+    ["topic", "result"],
+)
 
 
 class _DBPoolCollector:

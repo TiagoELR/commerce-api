@@ -76,9 +76,33 @@ O pagamento é confirmado por webhook:
 - `orders`, `order_items`, `payment_events`
 - `coupons`, `coupon_redemptions`
 - `idempotency_keys`
+- `outbox_messages` (fila transacional de efeitos assíncronos)
 
 Valores monetários usam `NUMERIC(12,2)` e são serializados como string decimal
 para evitar erros de ponto flutuante.
+
+## Entrega assíncrona (outbox)
+
+E-mails de verificação e reset usam o **padrão outbox**: o registro em
+`outbox_messages` é gravado na mesma transação que o token, então um commit
+bem-sucedido nunca perde o e-mail e um rollback nunca envia e-mail órfão.
+
+```
+API: token + outbox(pending) → commit
+worker: claim (FOR UPDATE SKIP LOCKED) → entrega → sent
+                                    └→ falha → retry com backoff → failed
+```
+
+- `status`: `pending`, `processing`, `sent`, `failed` (dead-letter).
+- `attempts`/`max_attempts` controlam o orçamento de retry; o backoff é
+  `min(2^attempts, 300)` segundos.
+- `available_at` funciona como visibilidade: mensagens em `processing` cujo
+  prazo venceu são devolvidas a `pending` (worker morto no meio da entrega).
+- Múltiplos workers podem rodar: o claim usa `SKIP LOCKED` e cada linha é
+  entregue por no máximo um worker por vez. A entrega é **at-least-once**;
+  consumidores devem ser idempotentes.
+- Com `EMAIL_DELIVERY=sync` (local/testes) o envio ocorre na requisição e o
+  outbox não é usado.
 
 ## Concorrência e consistência
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import getpass
+import json
 import sys
 
 from app.core.security import hash_password
@@ -13,6 +14,7 @@ from app.db.uow import UnitOfWork
 from app.models.enums import UserRole
 from app.models.user import User
 from app.schemas.auth import validate_password_strength
+from app.services.maintenance import run_cleanup
 
 
 async def create_admin(email: str, password: str, full_name: str) -> None:
@@ -40,6 +42,12 @@ async def create_admin(email: str, password: str, full_name: str) -> None:
         print(f"{message}: {email}")
 
 
+async def cleanup() -> dict[str, int]:
+    summary = await run_cleanup()
+    print(json.dumps(summary, sort_keys=True))
+    return summary
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m app.cli")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -49,15 +57,17 @@ def main(argv: list[str] | None = None) -> int:
     admin.add_argument("--full-name", default="Administrator")
     admin.add_argument("--password", help="Prompted securely when omitted")
 
-    args = parser.parse_args(argv)
-    if args.command != "create-admin":
-        return 1
+    sub.add_parser("cleanup", help="Prune expired tokens, keys, carts and outbox rows")
 
-    password = args.password or getpass.getpass("Password: ")
+    args = parser.parse_args(argv)
 
     async def _run() -> None:
         try:
-            await create_admin(args.email, password, args.full_name)
+            if args.command == "create-admin":
+                password = args.password or getpass.getpass("Password: ")
+                await create_admin(args.email, password, args.full_name)
+            else:
+                await cleanup()
         finally:
             await dispose_engine()
 

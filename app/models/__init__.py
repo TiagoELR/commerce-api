@@ -6,6 +6,7 @@ from app.models.catalog import Category, Product
 from app.models.coupon import Coupon, CouponRedemption
 from app.models.idempotency import IdempotencyKey, StockMovement
 from app.models.order import Order, OrderItem, PaymentEvent
+from app.models.outbox import OutboxMessage
 from app.models.user import (
     Address,
     EmailVerificationToken,
@@ -26,6 +27,7 @@ __all__ = [
     "IdempotencyKey",
     "Order",
     "OrderItem",
+    "OutboxMessage",
     "PasswordResetToken",
     "PaymentEvent",
     "Product",

@@ -66,15 +66,22 @@ depois de passar pelos scans.
 ```bash
 kubectl -n commerce apply -k deploy/k8s/overlays/production
 kubectl -n commerce rollout status deployment/commerce-api --timeout=300s
+kubectl -n commerce rollout status deployment/commerce-worker --timeout=300s
 ```
 
 Estratégia: `maxUnavailable: 0`, `maxSurge: 1`, `preStop` de 5 s e grace period
 de 30 s para drenar conexões. O readiness só libera tráfego com Postgres OK.
 
+O `commerce-worker` consome o outbox de e-mail (`EMAIL_DELIVERY=outbox`), expõe
+métricas em `:9100/metrics` e pode rodar com várias réplicas: o claim usa
+`FOR UPDATE SKIP LOCKED`. O `CronJob commerce-cleanup` roda diariamente às 03:00
+UTC (`python -m app.cli cleanup`) para aplicar a retenção.
+
 ## 5. Verificação pós-deploy
 
 ```bash
-kubectl -n commerce get pods,hpa,pdb
+kubectl -n commerce get pods,hpa,pdb,cronjob
+kubectl -n commerce logs deployment/commerce-worker --tail=20
 kubectl -n commerce port-forward svc/commerce-api 8000:80 &
 curl -fsS localhost:8000/health/ready | jq
 curl -fsS localhost:8000/metrics | head
@@ -86,6 +93,8 @@ curl -fsS -X POST https://api.your-domain.com/api/v1/auth/register \
 
 Checklist: erro 5xx < 0,1%, p95 < 300 ms, HPA estável, sem restarts, logs JSON
 sem stack traces, fila de webhooks sendo processada e duplicatas ignoradas.
+Outbox: `commerce_outbox_messages_total{result="sent"}` crescendo e nenhum
+`failed` inesperado; `kubectl -n commerce get jobs` mostra a limpeza recente.
 
 ## 6. Rollback
 
@@ -155,6 +164,7 @@ kubectl -n commerce create secret generic commerce-api-secrets \
 kubectl apply -k deploy/k8s/overlays/local
 kubectl -n commerce wait --for=condition=complete job/commerce-api-migrate --timeout=300s
 kubectl -n commerce rollout status deployment/commerce-api --timeout=180s
+kubectl -n commerce rollout status deployment/commerce-worker --timeout=180s
 
 # 4. Acesso + admin
 kubectl -n commerce port-forward svc/commerce-api 8000:80
@@ -171,8 +181,12 @@ Notas do ambiente local:
 - Se o Job de migração esgotar as tentativas por o Postgres ainda não estar
   pronto, execute `kubectl -n commerce delete job commerce-api-migrate` e
   reaplique o overlay.
-- E-mail usa o backend `console`: o token de verificação aparece nos logs do pod
-  (`kubectl -n commerce logs deployment/commerce-api | grep verify-email`).
+- E-mail usa `EMAIL_BACKEND=console` + `EMAIL_DELIVERY=outbox`: a API grava no
+  outbox e o worker imprime o link
+  (`kubectl -n commerce logs deployment/commerce-worker | grep verify-email`).
+- Se o worker não estiver rodando, e-mails ficam `pending` em
+  `outbox_messages`; nada é perdido. Rode `python -m app.worker --once` para
+  drenar um lote manualmente.
 - Em Docker Desktop as imagens locais ficam disponíveis ao cluster com
   `imagePullPolicy: IfNotPresent`; não é necessário registry.
 - O `port-forward` morre ao fechar o terminal; use `make k8s-forward` para
@@ -183,6 +197,7 @@ Notas do ambiente local:
 | Recurso | Requests | Limits |
 |---|---|---|
 | API | 250m / 256Mi | 1 CPU / 512Mi |
+| Worker | 50m / 128Mi | 500m / 256Mi |
 | Postgres | 2 vCPU / 8 GB | conexões via pooler |
 | Redis | 1 GB | `allkeys-lru` |
 

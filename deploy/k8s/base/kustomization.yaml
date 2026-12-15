@@ -7,8 +7,11 @@ resources:
   - serviceaccount.yaml
   - deployment.yaml
   - service.yaml
+  - worker-deployment.yaml
+  - cleanup-cronjob.yaml
   - ingress.yaml
   - hpa.yaml
   - pdb.yaml
   - networkpolicy.yaml
+  - worker-networkpolicy.yaml
   - migration-job.yaml

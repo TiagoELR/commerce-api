@@ -62,6 +62,16 @@ class Settings(BaseSettings):
     email_backend: Literal["console", "smtp"] = "console"
     email_from: str = "no-reply@commerce.local"
     frontend_url: str = "http://localhost:3000"
+    # sync: send inside the request (local/tests); outbox: worker delivers with retry.
+    email_delivery: Literal["sync", "outbox"] = "sync"
+    outbox_poll_seconds: float = 2.0
+    outbox_batch_size: int = 20
+    outbox_max_attempts: int = 5
+    outbox_visibility_timeout_seconds: int = 300
+    worker_metrics_port: int = 9100
+    cleanup_idempotency_days: int = 7
+    cleanup_outbox_days: int = 30
+    cleanup_cart_days: int = 30
     smtp_host: str = ""
     smtp_port: int = 587
     smtp_user: str = ""
@@ -78,6 +88,10 @@ class Settings(BaseSettings):
             raise ValueError("OTEL_TRACES_SAMPLE_RATIO must be between 0 and 1")
         if not 0 <= self.sentry_traces_sample_rate <= 1:
             raise ValueError("SENTRY_TRACES_SAMPLE_RATE must be between 0 and 1")
+        if self.outbox_batch_size < 1 or self.outbox_max_attempts < 1:
+            raise ValueError("OUTBOX_BATCH_SIZE and OUTBOX_MAX_ATTEMPTS must be positive")
+        if self.outbox_poll_seconds <= 0:
+            raise ValueError("OUTBOX_POLL_SECONDS must be positive")
         if self.environment != "production":
             return self
         if self.secret_key.get_secret_value() == DEFAULT_SECRET:

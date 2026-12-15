@@ -28,6 +28,7 @@ from app.models.user import (
     User,
 )
 from app.schemas.auth import RegisterRequest, TokenPair
+from app.services import outbox as outbox_service
 from app.services.email import send_password_reset_email, send_verification_email
 
 logger = structlog.get_logger(__name__)
@@ -95,12 +96,16 @@ async def register_user(
             expires_at=datetime.now(UTC) + timedelta(hours=get_settings().email_token_ttl_hours),
         )
     )
+    use_outbox = get_settings().email_delivery == "outbox"
+    if use_outbox:
+        await outbox_service.enqueue_verification(uow, to=user.email, token=raw_token)
     await uow.commit()
 
-    try:
-        await send_verification_email(user.email, raw_token)
-    except Exception:  # pragma: no cover - SMTP outages must not break signup
-        logger.exception("verification_email_failed", user_id=str(user.id))
+    if not use_outbox:
+        try:
+            await send_verification_email(user.email, raw_token)
+        except Exception:  # pragma: no cover - SMTP outages must not break signup
+            logger.exception("verification_email_failed", user_id=str(user.id))
     return user
 
 
@@ -223,8 +228,12 @@ async def resend_verification(uow: UnitOfWork, user: User) -> None:
             expires_at=datetime.now(UTC) + timedelta(hours=get_settings().email_token_ttl_hours),
         )
     )
+    use_outbox = get_settings().email_delivery == "outbox"
+    if use_outbox:
+        await outbox_service.enqueue_verification(uow, to=user.email, token=raw_token)
     await uow.commit()
-    await send_verification_email(user.email, raw_token)
+    if not use_outbox:
+        await send_verification_email(user.email, raw_token)
 
 
 async def request_password_reset(uow: UnitOfWork, email: str) -> None:
@@ -240,11 +249,15 @@ async def request_password_reset(uow: UnitOfWork, email: str) -> None:
             + timedelta(minutes=get_settings().password_reset_ttl_minutes),
         )
     )
+    use_outbox = get_settings().email_delivery == "outbox"
+    if use_outbox:
+        await outbox_service.enqueue_password_reset(uow, to=user.email, token=raw_token)
     await uow.commit()
-    try:
-        await send_password_reset_email(user.email, raw_token)
-    except Exception:  # pragma: no cover
-        logger.exception("password_reset_email_failed", user_id=str(user.id))
+    if not use_outbox:
+        try:
+            await send_password_reset_email(user.email, raw_token)
+        except Exception:  # pragma: no cover
+            logger.exception("password_reset_email_failed", user_id=str(user.id))
 
 
 async def reset_password(uow: UnitOfWork, raw_token: str, new_password: str) -> None:

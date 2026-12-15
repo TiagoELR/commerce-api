@@ -46,6 +46,24 @@ services:
         condition: service_healthy
     command: ["sh", "-c", "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers"]
 
+  worker:
+    build: .
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://commerce:commerce@postgres:5432/commerce
+      REDIS_URL: redis://redis:6379/0
+      EMAIL_DELIVERY: outbox
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      api:
+        condition: service_started
+    command: ["python", "-m", "app.worker"]
+    restart: on-failure
+
 volumes:
   pgdata:
   redisdata:

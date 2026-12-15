@@ -10,6 +10,7 @@ from app.repositories.catalog import CategoryRepository, ProductRepository
 from app.repositories.coupons import CouponRepository
 from app.repositories.idempotency import IdempotencyRepository, StockMovementRepository
 from app.repositories.orders import OrderRepository, PaymentEventRepository
+from app.repositories.outbox import OutboxRepository
 from app.repositories.tokens import (
     EmailVerificationTokenRepository,
     PasswordResetTokenRepository,
@@ -34,6 +35,7 @@ class UnitOfWork:
         self.coupons = CouponRepository(session)
         self.idempotency = IdempotencyRepository(session)
         self.stock_movements = StockMovementRepository(session)
+        self.outbox = OutboxRepository(session)
 
     async def commit(self) -> None:
         await self.session.commit()
