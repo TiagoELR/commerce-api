@@ -36,3 +36,20 @@ spec:
           port: 5432
         - protocol: TCP
           port: 6379
+    # OTLP/HTTP collector (adjust the namespace label to yours).
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: observability
+      ports:
+        - protocol: TCP
+          port: 4318
+    # Sentry, payment providers and SMTP. Restrict to provider CIDRs when known.
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+      ports:
+        - protocol: TCP
+          port: 443
+        - protocol: TCP
+          port: 587

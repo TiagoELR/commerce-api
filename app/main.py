@@ -19,9 +19,11 @@ from app.api.v1.router import api_router
 from app.core.config import get_settings
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging
+from app.core.metrics import register_db_pool_metrics, set_api_info
 from app.core.middleware import RequestContextMiddleware, SecurityHeadersMiddleware
+from app.core.observability import configure_observability, shutdown_observability
 from app.core.redis import close_redis, init_redis
-from app.db.session import dispose_engine
+from app.db.session import dispose_engine, engine
 from app.version import __version__
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -35,6 +37,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     try:
         yield
     finally:
+        shutdown_observability()
         await close_redis()
         await dispose_engine()
 
@@ -97,6 +100,10 @@ def create_app() -> FastAPI:
     Instrumentator(excluded_handlers=["/metrics", "/health/live", "/health/ready"]).instrument(
         app
     ).expose(app, endpoint="/metrics", include_in_schema=False)
+
+    set_api_info(__version__, settings.environment)
+    register_db_pool_metrics(engine.pool)
+    configure_observability(app)
 
     return app
 

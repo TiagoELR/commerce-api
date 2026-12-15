@@ -7,6 +7,8 @@ from datetime import UTC, datetime
 from fastapi import APIRouter, Depends, Request, Response
 
 from app.api.deps import CurrentUser, TokenPayload, Uow
+from app.core.errors import AppError
+from app.core.metrics import AUTH_REQUESTS
 from app.core.rate_limit import login_limiter, recovery_limiter, refresh_limiter, register_limiter
 from app.schemas.auth import (
     ForgotPasswordRequest,
@@ -38,24 +40,41 @@ def _request_meta(request: Request) -> tuple[str | None, str | None]:
 )
 async def register(payload: RegisterRequest, request: Request, uow: Uow) -> UserRead:
     ip, user_agent = _request_meta(request)
-    user = await auth_service.register_user(uow, payload, ip_address=ip, user_agent=user_agent)
+    try:
+        user = await auth_service.register_user(uow, payload, ip_address=ip, user_agent=user_agent)
+    except AppError as exc:
+        AUTH_REQUESTS.labels(action="register", result=exc.code.lower()).inc()
+        raise
+    AUTH_REQUESTS.labels(action="register", result="success").inc()
     return UserRead.model_validate(user)
 
 
 @router.post("/login", response_model=TokenPair, dependencies=[Depends(login_limiter)])
 async def login(payload: LoginRequest, request: Request, uow: Uow) -> TokenPair:
     ip, user_agent = _request_meta(request)
-    return await auth_service.authenticate(
-        uow, payload.email, payload.password, ip_address=ip, user_agent=user_agent
-    )
+    try:
+        tokens = await auth_service.authenticate(
+            uow, payload.email, payload.password, ip_address=ip, user_agent=user_agent
+        )
+    except AppError as exc:
+        AUTH_REQUESTS.labels(action="login", result=exc.code.lower()).inc()
+        raise
+    AUTH_REQUESTS.labels(action="login", result="success").inc()
+    return tokens
 
 
 @router.post("/refresh", response_model=TokenPair, dependencies=[Depends(refresh_limiter)])
 async def refresh(payload: RefreshRequest, request: Request, uow: Uow) -> TokenPair:
     ip, user_agent = _request_meta(request)
-    return await auth_service.rotate_refresh_token(
-        uow, payload.refresh_token, ip_address=ip, user_agent=user_agent
-    )
+    try:
+        tokens = await auth_service.rotate_refresh_token(
+            uow, payload.refresh_token, ip_address=ip, user_agent=user_agent
+        )
+    except AppError as exc:
+        AUTH_REQUESTS.labels(action="refresh", result=exc.code.lower()).inc()
+        raise
+    AUTH_REQUESTS.labels(action="refresh", result="success").inc()
+    return tokens
 
 
 @router.post("/logout", status_code=204)

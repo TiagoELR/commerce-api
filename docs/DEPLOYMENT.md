@@ -105,15 +105,21 @@ sem stack traces, fila de webhooks sendo processada e duplicatas ignoradas.
 | Réplicas mínimas | 3 (produção 4) |
 | Pool DB total | pods × (`DB_POOL_SIZE` + `DB_MAX_OVERFLOW`) < `max_connections` |
 
-Alertas recomendados:
+Alertas recomendados (implementados em
+`deploy/observability/prometheus-rules.yaml`):
 
 - `5xx rate > 1%` por 5 min;
-- `p95 > 1s` por 10 min;
-- `readiness` falhando / pods reiniciando;
-- conexões Postgres > 80% do limite;
+- p95 > 1 s por 10 min;
+- pool de DB > 80% ou overflow em uso;
+- taxa de falha de checkout > 20%;
+- webhooks assinados inválidos/rejeitados;
+- pedidos criados sem nenhum pago em 1 h;
+- pods indisponíveis/readiness falhando;
 - Redis indisponível > 5 min (rate limit degradado);
-- Job de migração falhando;
-- backlog de webhooks (eventos recebidos vs. pedidos pagos).
+- Job de migração falhando.
+
+Tracing (OTLP), Sentry, métricas de negócio e correlação de logs estão
+detalhados em [`OBSERVABILITY.md`](OBSERVABILITY.md).
 
 ## 8. Segurança operacional
 

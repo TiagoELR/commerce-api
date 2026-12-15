@@ -11,7 +11,8 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.exc import IntegrityError
 
 from app.api.deps import CurrentUser, Uow
-from app.core.errors import ConflictError, NotFoundError
+from app.core.errors import AppError, ConflictError, NotFoundError
+from app.core.metrics import CHECKOUT_ATTEMPTS
 from app.core.pagination import PageParams, page_params
 from app.models.idempotency import IdempotencyKey
 from app.schemas.common import Page
@@ -49,7 +50,12 @@ async def create_order(
                 raise
             return _replay(existing, request_hash)
 
-    order, client_secret = await order_service.create_order(uow, user, payload)
+    try:
+        order, client_secret = await order_service.create_order(uow, user, payload)
+    except AppError as exc:
+        CHECKOUT_ATTEMPTS.labels(result=exc.code.lower()).inc()
+        raise
+    CHECKOUT_ATTEMPTS.labels(result="success").inc()
     result = OrderCreated.model_validate(order)
     result.payment_client_secret = client_secret
 

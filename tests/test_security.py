@@ -20,7 +20,12 @@ from app.core.security import (
     hash_token,
     verify_password,
 )
-from tests.helpers import API
+from tests.helpers import (
+    API,
+    login,
+    register,
+    verify_email,
+)
 
 
 def test_password_hashing_is_salted() -> None:
@@ -84,6 +89,39 @@ async def test_health_endpoints(client: AsyncClient) -> None:
     ready = await client.get("/health/ready")
     assert ready.status_code == 200
     assert ready.json()["checks"] == {"database": "ok", "redis": "ok"}
+
+
+async def test_metrics_expose_build_and_pool_info(client: AsyncClient) -> None:
+    response = await client.get("/metrics")
+    assert response.status_code == 200
+    assert "commerce_api_info" in response.text
+    assert 'commerce_db_pool_connections{state="size"}' in response.text
+    assert 'commerce_db_pool_connections{state="checked_out"}' in response.text
+
+
+async def test_auth_metrics_count_outcomes(client: AsyncClient, outbox: dict[str, str]) -> None:
+    await register(client)
+    await verify_email(client, outbox)
+    await login(client)
+
+    response = await client.get("/metrics")
+    assert 'commerce_auth_requests_total{action="register",result="success"}' in response.text
+    assert 'commerce_auth_requests_total{action="login",result="success"}' in response.text
+
+
+def test_trace_context_is_attached_to_logs() -> None:
+    from opentelemetry import trace
+    from opentelemetry.sdk.trace import TracerProvider
+
+    from app.core.observability import add_trace_context
+
+    assert "trace_id" not in add_trace_context(None, "info", {"event": "x"})
+
+    trace.set_tracer_provider(TracerProvider())
+    with trace.get_tracer("test").start_as_current_span("unit"):
+        event = add_trace_context(None, "info", {"event": "x"})
+    assert len(str(event["trace_id"])) == 32
+    assert len(str(event["span_id"])) == 16
 
 
 async def test_swagger_ui_uses_local_assets(client: AsyncClient) -> None:

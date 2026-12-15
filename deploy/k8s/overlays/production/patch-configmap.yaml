@@ -1,0 +1,8 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: commerce-api-config
+data:
+  # Requires an OTLP/HTTP collector reachable at the endpoint below.
+  OTEL_ENABLED: "true"
+  OTEL_TRACES_SAMPLE_RATIO: "0.1"

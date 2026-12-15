@@ -24,3 +24,8 @@ data:
   # Only trusted ingress/proxy CIDRs should be listed. "*" is acceptable only
   # when NetworkPolicy prevents direct access to the pod.
   FORWARDED_ALLOW_IPS: "*"
+  # Observability. Enable in the production overlay and point at your collector.
+  OTEL_ENABLED: "false"
+  OTEL_SERVICE_NAME: "commerce-api"
+  OTEL_EXPORTER_OTLP_ENDPOINT: "http://otel-collector.observability.svc.cluster.local:4318"
+  OTEL_TRACES_SAMPLE_RATIO: "0.1"

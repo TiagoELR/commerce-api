@@ -10,6 +10,7 @@ from decimal import Decimal
 import structlog
 
 from app.core.errors import ConflictError, NotFoundError
+from app.core.metrics import ORDER_VALUE, ORDERS_CREATED, ORDERS_PAID, PAYMENT_WEBHOOKS
 from app.db.uow import UnitOfWork
 from app.models.coupon import CouponRedemption
 from app.models.enums import CartStatus, OrderStatus
@@ -147,6 +148,8 @@ async def create_order(uow: UnitOfWork, user: User, data: OrderCreate) -> tuple[
     )
     order.payment_reference = intent.reference
     await uow.commit()
+    ORDERS_CREATED.labels(currency=order.currency).inc()
+    ORDER_VALUE.labels(currency=order.currency).observe(float(total))
     logger.info("order_created", order_id=str(order.id), number=order.number, total=str(total))
     return order, intent.client_secret
 
@@ -173,6 +176,7 @@ async def handle_payment_webhook(
     event = provider.parse_webhook(payload, signature)
 
     if await uow.payment_events.exists(provider.name, event.id):
+        PAYMENT_WEBHOOKS.labels(provider=provider.name, result="duplicate").inc()
         return False
     uow.payment_events.add(
         PaymentEvent(provider=provider.name, event_id=event.id, payload=event.raw)
@@ -182,17 +186,24 @@ async def handle_payment_webhook(
     if order is None:
         logger.warning("webhook_order_not_found", reference=event.reference)
         await uow.commit()
+        PAYMENT_WEBHOOKS.labels(provider=provider.name, result="orphan").inc()
         return True
 
     if event.type == "payment.succeeded" and order.status is OrderStatus.PENDING_PAYMENT:
         order.status = OrderStatus.PAID
         order.paid_at = datetime.now(UTC)
+        ORDERS_PAID.labels(currency=order.currency).inc()
+        outcome = "paid"
     elif event.type == "payment.failed" and order.status is OrderStatus.PENDING_PAYMENT:
         order.status = OrderStatus.CANCELLED
         order.cancelled_at = datetime.now(UTC)
         await _restore_stock(uow, order, "payment_failed")
+        outcome = "failed"
+    else:
+        outcome = "ignored"
 
     await uow.commit()
+    PAYMENT_WEBHOOKS.labels(provider=provider.name, result=outcome).inc()
     return True
 
 
@@ -209,6 +220,7 @@ async def update_order_status(uow: UnitOfWork, order: Order, target: OrderStatus
         await _restore_stock(uow, order, "order_cancelled_by_admin")
     if target is OrderStatus.PAID:
         order.paid_at = datetime.now(UTC)
+        ORDERS_PAID.labels(currency=order.currency).inc()
     order.status = target
     await uow.commit()
     return order

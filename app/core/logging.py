@@ -6,12 +6,14 @@ import sys
 import structlog
 
 from app.core.config import get_settings
+from app.core.observability import add_trace_context
 
 
 def configure_logging() -> None:
     settings = get_settings()
     shared_processors: list[structlog.types.Processor] = [
         structlog.contextvars.merge_contextvars,
+        add_trace_context,
         structlog.processors.add_log_level,
         structlog.processors.TimeStamper(fmt="iso", utc=True),
         structlog.processors.StackInfoRenderer(),

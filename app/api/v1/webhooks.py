@@ -5,6 +5,8 @@ from __future__ import annotations
 from fastapi import APIRouter, Header, Request
 
 from app.api.deps import Uow
+from app.core.errors import AppError
+from app.core.metrics import PAYMENT_WEBHOOKS
 from app.schemas.common import Message
 from app.services import orders as order_service
 
@@ -19,5 +21,11 @@ async def payment_webhook(
     signature: str | None = Header(default=None, alias="X-Webhook-Signature"),
 ) -> Message:
     payload = await request.body()
-    processed = await order_service.handle_payment_webhook(uow, provider_name, payload, signature)
+    try:
+        processed = await order_service.handle_payment_webhook(
+            uow, provider_name, payload, signature
+        )
+    except AppError as exc:
+        PAYMENT_WEBHOOKS.labels(provider=provider_name, result=exc.code.lower()).inc()
+        raise
     return Message(detail="processed" if processed else "ignored (duplicate event)")

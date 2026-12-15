@@ -42,6 +42,16 @@ class Settings(BaseSettings):
     redis_url: str = "redis://localhost:6379/0"
     rate_limit_enabled: bool = True
 
+    # Observability
+    otel_enabled: bool = False
+    otel_service_name: str = "commerce-api"
+    otel_exporter_otlp_endpoint: str = "http://localhost:4318"
+    otel_exporter_otlp_headers: str = ""
+    otel_traces_sample_ratio: float = 0.1
+    otel_exporter_timeout_seconds: float = 10.0
+    sentry_dsn: SecretStr | None = None
+    sentry_traces_sample_rate: float = 0.0
+
     cors_origins: list[str] = []
     allowed_hosts: list[str] = ["*"]
 
@@ -64,6 +74,10 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _enforce_production_safety(self) -> "Settings":
+        if not 0 <= self.otel_traces_sample_ratio <= 1:
+            raise ValueError("OTEL_TRACES_SAMPLE_RATIO must be between 0 and 1")
+        if not 0 <= self.sentry_traces_sample_rate <= 1:
+            raise ValueError("SENTRY_TRACES_SAMPLE_RATE must be between 0 and 1")
         if self.environment != "production":
             return self
         if self.secret_key.get_secret_value() == DEFAULT_SECRET:

@@ -14,7 +14,7 @@ plugáveis e webhooks idempotentes.
 | Migrações | Alembic |
 | Cache/rate limit | Redis 7 |
 | Auth | Argon2id, JWT HS256, refresh tokens opacos com hash SHA-256 |
-| Observabilidade | structlog (JSON), Prometheus, request-id, probes |
+| Observabilidade | structlog (JSON + trace_id), Prometheus (HTTP/negócio/pool), OpenTelemetry (OTLP), Sentry |
 | Testes | pytest + pytest-asyncio + httpx + fakeredis |
 | Deploy | Docker multi-stage, Kubernetes (Kustomize), GitHub Actions |
 
@@ -33,8 +33,9 @@ app/
   cli.py        bootstrap de administradores
 migrations/     migrações Alembic
 tests/          testes de integração e unitários
-deploy/k8s/     manifests base + overlay de produção
-docs/           arquitetura, segurança e plano de implantação
+deploy/k8s/     manifests base + overlays
+deploy/observability/ regras de alerta Prometheus + dashboard Grafana
+docs/           arquitetura, segurança, observabilidade e implantação
 ```
 
 ## Rodando localmente
