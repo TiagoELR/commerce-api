@@ -149,15 +149,15 @@ kubectl -n commerce wait --for=condition=complete job/commerce-api-migrate --tim
 kubectl -n commerce rollout status deployment/commerce-api --timeout=180s
 
 # 4. Acesso + admin
-kubectl -n commerce port-forward svc/commerce-api 8080:80
+kubectl -n commerce port-forward svc/commerce-api 8000:80
 kubectl -n commerce exec deployment/commerce-api -- \
   python -m app.cli create-admin --email admin@example.com
 ```
 
 Notas do ambiente local:
 
-- `ENVIRONMENT=production` é usado de propósito para exercitar as validações de
-  segurança; `/docs` fica desabilitado e `ALLOWED_HOSTS` aceita `localhost`.
+- `ENVIRONMENT=staging` é usado para expor Swagger em `/docs`; o overlay de
+  produção mantém as validações rígidas (`ENVIRONMENT=production`).
 - Os probes enviam `Host: localhost` (o `TrustedHostMiddleware` rejeita o IP do
   pod); no overlay de produção o Host é `api.example.com`.
 - Se o Job de migração esgotar as tentativas por o Postgres ainda não estar
@@ -167,6 +167,8 @@ Notas do ambiente local:
   (`kubectl -n commerce logs deployment/commerce-api | grep verify-email`).
 - Em Docker Desktop as imagens locais ficam disponíveis ao cluster com
   `imagePullPolicy: IfNotPresent`; não é necessário registry.
+- O `port-forward` morre ao fechar o terminal; use `make k8s-forward` para
+  reabrir (portas 8000 e 8080).
 
 ## 9. Capacidade inicial sugerida
 

@@ -63,6 +63,16 @@ def create_app() -> FastAPI:
     app.include_router(health_router)
     app.include_router(api_router, prefix=settings.api_v1_prefix)
 
+    @app.get("/", include_in_schema=False)
+    async def root() -> dict[str, str | None]:
+        return {
+            "name": settings.app_name,
+            "version": __version__,
+            "environment": settings.environment,
+            "docs": "/docs" if docs_enabled else None,
+            "health": "/health/ready",
+        }
+
     Instrumentator(excluded_handlers=["/metrics", "/health/live", "/health/ready"]).instrument(
         app
     ).expose(app, endpoint="/metrics", include_in_schema=False)

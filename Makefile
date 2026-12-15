@@ -1,7 +1,7 @@
 .DEFAULT_GOAL := help
 PY ?= python3
 
-.PHONY: help install run test lint fmt type migrate revision up down logs admin
+.PHONY: help install run test lint fmt type migrate revision up down logs admin k8s-forward k8s-deploy k8s-status
 
 help:
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "%-12s %s\n", $$1, $$2}'
@@ -41,3 +41,14 @@ logs: ## Follow API logs
 
 admin: ## Create an admin (make admin email=you@example.com)
 	$(PY) -m app.cli create-admin --email "$(email)"
+
+k8s-deploy: ## Build image and deploy local Kubernetes overlay
+	docker build -t commerce-api:local .
+	kubectl apply -k deploy/k8s/overlays/local
+	kubectl -n commerce rollout status deployment/commerce-api --timeout=180s
+
+k8s-forward: ## Expose local Kubernetes API on :8000 and :8080
+	kubectl -n commerce port-forward svc/commerce-api 8000:80 8080:80
+
+k8s-status: ## Show local Kubernetes resources
+	kubectl -n commerce get pods,svc,configmap

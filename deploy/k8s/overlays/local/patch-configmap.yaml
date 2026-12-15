@@ -3,7 +3,7 @@ kind: ConfigMap
 metadata:
   name: commerce-api-config
 data:
-  ENVIRONMENT: "production"
+  ENVIRONMENT: "staging"
   LOG_LEVEL: "INFO"
   DOCS_ENABLED: "true"
   EMAIL_BACKEND: "console"
