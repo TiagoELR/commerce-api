@@ -61,9 +61,11 @@
 
 ## Dependências e supply chain
 
-- Versões fixadas por faixa mínima; lockfile recomendado (`uv lock`/`pip-tools`).
-- CI roda lint, tipos e testes; adicione `pip-audit` e scan de imagem (Trivy).
-- Dependabot/Renovate para atualizações semanais.
+- `uv.lock` fixa todas as versões com hashes (instalação `--require-hashes`).
+- CI roda `pip-audit` (dependências) e Trivy (repositório e imagem), gera SBOM
+  CycloneDX e assina a imagem com cosign em `main`/tags.
+- Dependabot atualiza `uv.lock`, imagens e GitHub Actions semanalmente.
+- Gate de cobertura de 70% no CI.
 
 ## Dados pessoais (LGPD)
 

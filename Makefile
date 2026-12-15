@@ -1,28 +1,37 @@
 .DEFAULT_GOAL := help
-PY ?= python3
+UV ?= uv
 
-.PHONY: help install run test lint fmt type migrate revision up down logs admin k8s-forward k8s-deploy k8s-status
+.PHONY: help install run test cov lint fmt type migrate revision up down logs admin lock audit k8s-forward k8s-deploy k8s-status
 
 help:
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "%-12s %s\n", $$1, $$2}'
 
-install: ## Install package with dev dependencies
-	$(PY) -m pip install -e ".[dev]"
+install: ## Install package with dev dependencies from uv.lock
+	$(UV) sync --frozen --extra dev
 
 run: ## Run API with autoreload
-	uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
+	$(UV) run uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 
 test: ## Run test suite (uses TEST_DATABASE_URL or commerce_test on :5432)
-	pytest -q
+	$(UV) run pytest -q
+
+cov: ## Run tests with coverage gate
+	$(UV) run pytest -q --cov=app --cov-report=term-missing
+
+lock: ## Regenerate uv.lock after changing dependencies
+	$(UV) lock
+
+audit: ## Audit installed dependencies for known vulnerabilities
+	$(UV) run pip-audit --skip-editable --progress-spinner off
 
 lint: ## Lint and format check
-	ruff check . && ruff format --check .
+	$(UV) run ruff check . && $(UV) run ruff format --check .
 
 fmt: ## Auto-fix lint and formatting
-	ruff check --fix . && ruff format .
+	$(UV) run ruff check --fix . && $(UV) run ruff format .
 
 type: ## Static type check
-	mypy app
+	$(UV) run mypy app
 
 migrate: ## Apply migrations
 	alembic upgrade head
@@ -40,7 +49,7 @@ logs: ## Follow API logs
 	docker compose logs -f api
 
 admin: ## Create an admin (make admin email=you@example.com)
-	$(PY) -m app.cli create-admin --email "$(email)"
+	$(UV) run python -m app.cli create-admin --email "$(email)"
 
 k8s-deploy: ## Build image and deploy local Kubernetes overlay
 	docker build -t commerce-api:local .

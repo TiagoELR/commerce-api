@@ -62,12 +62,24 @@ docker compose exec api python -m app.cli create-admin --email admin@example.com
 ### Sem Docker
 
 ```bash
+# com uv (recomendado, usa o lockfile)
+uv sync --frozen --extra dev
+cp .env.example .env            # ajuste DATABASE_URL e REDIS_URL
+uv run alembic upgrade head
+uv run uvicorn app.main:app --reload
+
+# ou com venv/pip
 python3 -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
-cp .env.example .env            # ajuste DATABASE_URL e REDIS_URL
-alembic upgrade head
-uvicorn app.main:app --reload
 ```
+
+## Dependências e supply chain
+
+- `uv.lock` é a fonte de verdade: `make lock` regenera, `make audit` roda o
+  `pip-audit`. O Docker instala a partir do lock com `--require-hashes`.
+- O CI roda `pip-audit`, Trivy (repositório + imagem), gera SBOM CycloneDX,
+  aplica gate de cobertura (70%) e assina a imagem com cosign em `main`/tags.
+- Dependabot atualiza `uv.lock`, imagens e GitHub Actions semanalmente.
 
 ## Testes
 
@@ -76,10 +88,8 @@ Os testes exigem PostgreSQL. O banco padrão é
 
 ```bash
 # com o compose no ar:
-pytest -q
-
-# ou aponte para outro banco de teste:
-TEST_DATABASE_URL=postgresql+asyncpg://user:pass@host:5432/commerce_test pytest -q
+make test        # ou: uv run pytest -q
+make cov         # cobertura com gate de 70%
 ```
 
 Cobertura atual: fluxo de cadastro/verificação/login, rotação e reuso de refresh,

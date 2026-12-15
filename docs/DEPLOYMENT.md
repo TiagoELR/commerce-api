@@ -56,9 +56,10 @@ docker build -t ghcr.io/your-org/commerce-api:0.1.0 .
 docker push ghcr.io/your-org/commerce-api:0.1.0
 ```
 
-O CI (`.github/workflows/ci.yml`) roda lint, tipos, migrações, testes e build;
-em `main`/tags publica a imagem. Faça scan da imagem (Trivy/Grype) antes do
-deploy.
+O CI (`.github/workflows/ci.yml`) roda lint, tipos, migrações, testes com gate de
+cobertura, `pip-audit` e scan do repositório; constrói a imagem, roda Trivy,
+gera SBOM CycloneDX e assina com cosign em `main`/tags. A imagem só é publicada
+depois de passar pelos scans.
 
 ## 4. Rollout
 
@@ -122,7 +123,8 @@ Alertas recomendados:
 - Restrinja `/metrics` e `/docs` (docs já desabilitado em produção).
 - Mantenha NetworkPolicy ativa: apenas o ingress acessa o pod; saída somente
   para DNS, Postgres e Redis.
-- Rode `pip-audit`/Trivy no CI e atualize dependências mensalmente.
+- Rode `pip-audit` e Trivy no CI (já configurado) e atualize dependências
+  semanalmente via Dependabot.
 - Teste restore de backup trimestralmente e o fluxo de rollback em staging.
 
 ## 10. Ambiente local (Docker Desktop Kubernetes)
