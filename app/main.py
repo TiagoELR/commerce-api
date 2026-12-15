@@ -4,10 +4,14 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
+from fastapi.openapi.docs import get_swagger_ui_html
+from fastapi.responses import HTMLResponse
+from fastapi.staticfiles import StaticFiles
 from prometheus_fastapi_instrumentator import Instrumentator
 
 from app.api.v1.health import router as health_router
@@ -19,6 +23,9 @@ from app.core.middleware import RequestContextMiddleware, SecurityHeadersMiddlew
 from app.core.redis import close_redis, init_redis
 from app.db.session import dispose_engine
 from app.version import __version__
+
+STATIC_DIR = Path(__file__).parent / "static"
+SWAGGER_DIR = STATIC_DIR / "swagger"
 
 
 @asynccontextmanager
@@ -40,7 +47,7 @@ def create_app() -> FastAPI:
         version=__version__,
         description="E-commerce REST API",
         lifespan=lifespan,
-        docs_url="/docs" if docs_enabled else None,
+        docs_url=None,
         redoc_url=None,
         openapi_url="/openapi.json" if docs_enabled else None,
         swagger_ui_parameters={"persistAuthorization": True},
@@ -62,6 +69,20 @@ def create_app() -> FastAPI:
     register_exception_handlers(app)
     app.include_router(health_router)
     app.include_router(api_router, prefix=settings.api_v1_prefix)
+
+    if docs_enabled:
+        app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+        @app.get("/docs", include_in_schema=False)
+        async def swagger_ui() -> HTMLResponse:
+            return get_swagger_ui_html(
+                openapi_url=app.openapi_url or "/openapi.json",
+                title=f"{settings.app_name} - Swagger UI",
+                swagger_js_url="/static/swagger/swagger-ui-bundle.js",
+                swagger_css_url="/static/swagger/swagger-ui.css",
+                swagger_favicon_url="/static/swagger/favicon.png",
+                swagger_ui_parameters={"persistAuthorization": True},
+            )
 
     @app.get("/", include_in_schema=False)
     async def root() -> dict[str, str | None]:

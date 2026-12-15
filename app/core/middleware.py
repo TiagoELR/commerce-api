@@ -40,14 +40,24 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
 
 
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):
+    # Swagger UI ships its own inline bootstrap script and styles, so the docs
+    # pages need a scoped relaxation while API responses keep the strict policy.
+    DOCS_CSP = (
+        "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
+        "script-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'"
+    )
+    STRICT_CSP = "default-src 'none'; frame-ancestors 'none'"
+
     async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
         response = await call_next(request)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault("Referrer-Policy", "no-referrer")
         response.headers.setdefault("Cache-Control", "no-store")
+        path = request.url.path
+        is_docs = path == "/docs" or path.startswith("/static/swagger/")
         response.headers.setdefault(
-            "Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'"
+            "Content-Security-Policy", self.DOCS_CSP if is_docs else self.STRICT_CSP
         )
         if get_settings().is_production:
             response.headers.setdefault(

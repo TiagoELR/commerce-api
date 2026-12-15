@@ -86,6 +86,20 @@ async def test_health_endpoints(client: AsyncClient) -> None:
     assert ready.json()["checks"] == {"database": "ok", "redis": "ok"}
 
 
+async def test_swagger_ui_uses_local_assets(client: AsyncClient) -> None:
+    docs = await client.get("/docs")
+    assert docs.status_code == 200
+    assert "/static/swagger/swagger-ui-bundle.js" in docs.text
+    assert "cdn.jsdelivr.net" not in docs.text
+    assert "script-src 'self' 'unsafe-inline'" in docs.headers["content-security-policy"]
+
+    asset = await client.get("/static/swagger/swagger-ui.css")
+    assert asset.status_code == 200
+
+    api = await client.get("/health/live")
+    assert api.headers["content-security-policy"] == "default-src 'none'; frame-ancestors 'none'"
+
+
 async def test_unknown_route_uses_problem_json(client: AsyncClient) -> None:
     response = await client.get("/does-not-exist")
     assert response.status_code == 404
