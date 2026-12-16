@@ -9,6 +9,9 @@
   tempo de resposta e reduzindo enumeração de contas.
 - Reset e verificação usam tokens opacos de 32 bytes; apenas o SHA-256 é
   persistido, com uso único e expiração.
+- `resend-verification` é público e responde 202 de forma neutra para contas
+  inexistentes, já verificadas ou inativas; reenvios invalidam tokens de
+  verificação pendentes anteriores.
 
 ## Tokens
 
@@ -42,12 +45,16 @@
 - RBAC simples (`customer`, `admin`) aplicado por dependência.
 - Toda consulta de pedido/endereço é filtrada por `user_id` (sem IDOR).
 - Preços, descontos e totais são sempre calculados no servidor.
-- Estoque e cupom são validados sob lock transacional.
+- Estoque e cupom são validados sob lock transacional; o lock de produto
+  recarrega a linha (`populate_existing`) para nunca decidir com estoque obsoleto.
+- Transições de pedido (cliente, admin e webhook) adquirem lock da linha do
+  pedido, serializando cancelamento e confirmação de pagamento.
 
 ## Webhooks
 
 - Assinatura HMAC-SHA256 obrigatória, comparada em tempo constante.
-- Deduplicação atômica por `(provider, event_id)`.
+- Deduplicação atômica por `(provider, event_id)` com `ON CONFLICT DO NOTHING`;
+  entregas concorrentes são registradas uma única vez sem erro 500.
 - Efeitos colaterais só ocorrem após validação da assinatura.
 - Em produção, restrinja a rota de webhook por IP do provedor no ingress/WAF.
 

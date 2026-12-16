@@ -18,11 +18,13 @@ async def get_or_create_cart(uow: UnitOfWork, user: User) -> Cart:
         return cart
     cart = Cart(user_id=user.id)
     cart.items = []  # mark the collection as loaded for the pending instance
-    uow.carts.add(cart)
     try:
-        await uow.flush()
+        # Savepoint only: a concurrent request creating the same active cart must
+        # not roll back the caller's transaction (e.g. already-loaded products).
+        async with uow.session.begin_nested():
+            uow.carts.add(cart)
+            await uow.flush()
     except IntegrityError:
-        await uow.rollback()
         existing = await uow.carts.get_active_for_user(user.id)
         if existing is None:  # pragma: no cover - unreachable under the unique index
             raise

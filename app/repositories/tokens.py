@@ -43,6 +43,16 @@ class EmailVerificationTokenRepository(BaseRepository[EmailVerificationToken]):
             select(EmailVerificationToken).where(EmailVerificationToken.token_hash == token_hash)
         )
 
+    async def invalidate_pending(self, user_id: uuid.UUID) -> None:
+        await self.session.execute(
+            update(EmailVerificationToken)
+            .where(
+                EmailVerificationToken.user_id == user_id,
+                EmailVerificationToken.used_at.is_(None),
+            )
+            .values(used_at=datetime.now(UTC))
+        )
+
 
 class PasswordResetTokenRepository(BaseRepository[PasswordResetToken]):
     model = PasswordResetToken

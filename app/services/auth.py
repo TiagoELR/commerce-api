@@ -217,9 +217,12 @@ async def verify_email(uow: UnitOfWork, raw_token: str) -> None:
     await uow.commit()
 
 
-async def resend_verification(uow: UnitOfWork, user: User) -> None:
-    if user.is_email_verified:
-        raise ConflictError("EMAIL_ALREADY_VERIFIED", "E-mail is already verified")
+async def resend_verification(uow: UnitOfWork, email: str) -> None:
+    """Issue a fresh verification token without leaking whether the account exists."""
+    user = await uow.users.get_by_email(normalize_email(email))
+    if user is None or not user.is_active or user.is_email_verified:
+        return
+    await uow.email_tokens.invalidate_pending(user.id)
     raw_token, token_hash = generate_opaque_token()
     uow.email_tokens.add(
         EmailVerificationToken(
@@ -233,7 +236,10 @@ async def resend_verification(uow: UnitOfWork, user: User) -> None:
         await outbox_service.enqueue_verification(uow, to=user.email, token=raw_token)
     await uow.commit()
     if not use_outbox:
-        await send_verification_email(user.email, raw_token)
+        try:
+            await send_verification_email(user.email, raw_token)
+        except Exception:  # pragma: no cover - SMTP outage must not break the request
+            logger.exception("verification_email_resend_failed", user_id=str(user.id))
 
 
 async def request_password_reset(uow: UnitOfWork, email: str) -> None:

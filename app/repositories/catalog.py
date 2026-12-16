@@ -60,6 +60,10 @@ class ProductRepository(BaseRepository[Product]):
         if not ids:
             return {}
         rows = await self.session.scalars(
-            select(Product).where(Product.id.in_(ids)).order_by(Product.id).with_for_update()
+            select(Product)
+            .where(Product.id.in_(ids))
+            .order_by(Product.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
         )
         return {product.id: product for product in rows}

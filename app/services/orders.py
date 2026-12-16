@@ -16,7 +16,7 @@ from app.db.uow import UnitOfWork
 from app.models.coupon import CouponRedemption
 from app.models.enums import CartStatus, OrderStatus
 from app.models.idempotency import StockMovement
-from app.models.order import Order, OrderItem, PaymentEvent
+from app.models.order import Order, OrderItem
 from app.models.user import User
 from app.payments.base import PaymentEventType
 from app.payments.registry import get_payment_provider
@@ -157,7 +157,7 @@ async def create_order(uow: UnitOfWork, user: User, data: OrderCreate) -> tuple[
 
 
 async def cancel_order(uow: UnitOfWork, user: User, order_id: uuid.UUID) -> Order:
-    order = await uow.orders.get_for_user(order_id, user.id)
+    order = await uow.orders.get_for_user(order_id, user.id, lock=True)
     if order is None:
         raise NotFoundError("ORDER_NOT_FOUND", "Order not found")
     if order.status is not OrderStatus.PENDING_PAYMENT:
@@ -180,14 +180,16 @@ async def handle_payment_webhook(
     provider = get_payment_provider(provider_name)
     event = provider.parse_webhook(payload, headers)
 
-    if await uow.payment_events.exists(provider.name, event.id):
+    recorded = await uow.payment_events.add_if_absent(
+        provider=provider.name, event_id=event.id, payload=event.raw
+    )
+    if not recorded:
         PAYMENT_WEBHOOKS.labels(provider=provider.name, result="duplicate").inc()
         return False
-    uow.payment_events.add(
-        PaymentEvent(provider=provider.name, event_id=event.id, payload=event.raw)
-    )
 
-    order = await uow.orders.get_by_payment_reference(event.reference)
+    # Lock the order row so cancel/payment transitions serialize: the loser
+    # re-reads the committed status and never restores stock twice.
+    order = await uow.orders.get_by_payment_reference(event.reference, lock=True)
     if order is None:
         logger.warning("webhook_order_not_found", reference=event.reference)
         await uow.commit()
@@ -218,7 +220,10 @@ async def handle_payment_webhook(
     return True
 
 
-async def update_order_status(uow: UnitOfWork, order: Order, target: OrderStatus) -> Order:
+async def update_order_status(uow: UnitOfWork, order_id: uuid.UUID, target: OrderStatus) -> Order:
+    order = await uow.orders.get_for_update(order_id)
+    if order is None:
+        raise NotFoundError("ORDER_NOT_FOUND", "Order not found")
     if target is order.status:
         return order
     if target not in _TRANSITIONS[order.status]:

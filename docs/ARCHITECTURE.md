@@ -109,13 +109,19 @@ worker: claim (FOR UPDATE SKIP LOCKED) → entrega → sent
 ## Concorrência e consistência
 
 - **Overselling**: impossível dentro de uma única instância do Postgres, pois a
-  checagem e a baixa ocorrem sob lock de linha na mesma transação.
+  checagem e a baixa ocorrem sob lock de linha na mesma transação. A consulta
+  bloqueada usa `populate_existing=True` para descartar valores obsoletos que já
+  estejam no identity map da sessão (ex.: produto carregado via carrinho).
 - **Cupom**: lock na linha do cupom serializa o consumo e respeita `max_uses`.
-- **Idempotência**: a chave é inserida antes do processamento; a constraint
-  única serializa requisições concorrentes.
-- **Webhooks**: a constraint única funciona como deduplicação atômica.
+- **Idempotência**: a chave é reivindicada antes do processamento com
+  `INSERT ... ON CONFLICT DO NOTHING`; requisições concorrentes recebem 409
+  (`IDEMPOTENCY_REQUEST_IN_PROGRESS`) e nunca criam dois pedidos.
+- **Webhooks**: `ON CONFLICT DO NOTHING` por `(provider, event_id)` deduplica
+  entregas concorrentes sem 500; a linha do pedido é bloqueada antes de mudar o
+  status, então cancelamento e pagamento não restauram estoque duas vezes.
 - **Carrinho**: índice único parcial `(user_id) WHERE status='active'` impede
-  dois carrinhos ativos, mesmo sob corrida.
+  dois carrinhos ativos; a criação concorrente usa savepoint para não abortar a
+  transação do chamador.
 
 ## Observabilidade
 

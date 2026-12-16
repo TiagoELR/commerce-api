@@ -8,7 +8,6 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header
 from fastapi.responses import JSONResponse
-from sqlalchemy.exc import IntegrityError
 
 from app.api.deps import CurrentUser, Uow
 from app.core.errors import AppError, ConflictError, NotFoundError
@@ -39,16 +38,20 @@ async def create_order(
         record = await uow.idempotency.get_by_key(user.id, idempotency_key)
         if record is not None:
             return _replay(record, request_hash)
-        record = IdempotencyKey(user_id=user.id, key=idempotency_key, request_hash=request_hash)
-        uow.idempotency.add(record)
-        try:
-            await uow.flush()
-        except IntegrityError:
-            await uow.rollback()
+        claimed = await uow.idempotency.add_if_absent(
+            user_id=user.id, key=idempotency_key, request_hash=request_hash
+        )
+        if not claimed:
             existing = await uow.idempotency.get_by_key(user.id, idempotency_key)
             if existing is None:  # pragma: no cover - defensive
-                raise
+                raise ConflictError(
+                    "IDEMPOTENCY_REQUEST_IN_PROGRESS",
+                    "A request with this key is in progress",
+                )
             return _replay(existing, request_hash)
+        record = await uow.idempotency.get_by_key(user.id, idempotency_key)
+        if record is None:  # pragma: no cover - defensive
+            raise RuntimeError("Idempotency key vanished after claim")
 
     try:
         order, client_secret = await order_service.create_order(uow, user, payload)

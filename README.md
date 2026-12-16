@@ -99,10 +99,13 @@ make test        # ou: uv run pytest -q
 make cov         # cobertura com gate de 70%
 ```
 
-Cobertura atual: fluxo de cadastro/verificação/login, rotação e reuso de refresh,
-logout com denylist, reset de senha, RBAC, CRUD de catálogo, carrinho, checkout
-com cupom, baixa/restauração de estoque, webhook assinado e idempotência de
-checkout.
+Cobertura atual (79 testes, ~90% de cobertura de branches): fluxo de
+cadastro/verificação/reenvio/login, rotação e reuso de refresh, logout com
+denylist, reset de senha, perfil, RBAC, CRUD de catálogo/cupons, endereços,
+carrinho, checkout com cupom, baixa/restauração de estoque, webhook assinado,
+idempotência de checkout e testes de concorrência (overselling, `max_uses`,
+webhooks duplicados, corrida cancelamento x pagamento, criação de carrinho e
+rotação de refresh).
 
 ## Endpoints principais
 
@@ -110,6 +113,8 @@ checkout.
 |---|---|---|
 | POST | `/api/v1/auth/register` | Cadastro (envia verificação) |
 | POST | `/api/v1/auth/login` | Login (exige e-mail verificado) |
+| POST | `/api/v1/auth/verify-email` | Verifica e-mail |
+| POST | `/api/v1/auth/resend-verification` | Reenvia verificação (resposta neutra) |
 | POST | `/api/v1/auth/refresh` | Rotação do refresh token |
 | POST | `/api/v1/auth/logout` | Revoga família + access token |
 | POST | `/api/v1/auth/forgot-password` | Solicita reset (resposta neutra) |

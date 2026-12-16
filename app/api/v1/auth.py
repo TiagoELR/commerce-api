@@ -16,6 +16,7 @@ from app.schemas.auth import (
     LogoutRequest,
     RefreshRequest,
     RegisterRequest,
+    ResendVerificationRequest,
     ResetPasswordRequest,
     TokenPair,
     VerifyEmailRequest,
@@ -100,10 +101,17 @@ async def verify_email(payload: VerifyEmailRequest, uow: Uow) -> Message:
     return Message(detail="E-mail verified successfully")
 
 
-@router.post("/resend-verification", response_model=Message, status_code=202)
-async def resend_verification(user: CurrentUser, uow: Uow) -> Message:
-    await auth_service.resend_verification(uow, user)
-    return Message(detail="Verification e-mail sent")
+@router.post(
+    "/resend-verification",
+    response_model=Message,
+    status_code=202,
+    dependencies=[Depends(recovery_limiter)],
+)
+async def resend_verification(payload: ResendVerificationRequest, uow: Uow) -> Message:
+    await auth_service.resend_verification(uow, payload.email)
+    return Message(
+        detail="If the account exists and is unverified, a verification e-mail has been sent"
+    )
 
 
 @router.post(

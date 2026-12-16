@@ -53,6 +53,10 @@ class VerifyEmailRequest(BaseModel):
     token: str = Field(min_length=16, max_length=512)
 
 
+class ResendVerificationRequest(BaseModel):
+    email: EmailStr
+
+
 class ForgotPasswordRequest(BaseModel):
     email: EmailStr
 

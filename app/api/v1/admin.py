@@ -169,8 +169,5 @@ async def update_order_status(
     admin: CurrentAdmin,
     uow: Uow,
 ) -> OrderRead:
-    order = await uow.orders.get(order_id)
-    if order is None:
-        raise NotFoundError("ORDER_NOT_FOUND", "Order not found")
-    order = await order_service.update_order_status(uow, order, payload.status)
+    order = await order_service.update_order_status(uow, order_id, payload.status)
     return OrderRead.model_validate(order)
