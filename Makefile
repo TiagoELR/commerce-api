@@ -1,7 +1,10 @@
 .DEFAULT_GOAL := help
 UV ?= uv
+KUSTOMIZE ?= kustomize
+KUBECONFORM ?= kubeconform
+K8S_VERSION ?= 1.34.0
 
-.PHONY: help install run worker cleanup test cov lint fmt type migrate revision up down logs admin lock audit k8s-forward k8s-deploy k8s-status
+.PHONY: help install run worker cleanup test cov lint fmt type migrate revision up down logs admin lock audit k8s-forward k8s-deploy k8s-status k8s-validate backup-bootstrap backup-full backup-diff backup-check backup-info restore-drill
 
 help:
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "%-12s %s\n", $$1, $$2}'
@@ -66,4 +69,29 @@ k8s-forward: ## Expose local Kubernetes API on :8000 and :8080
 	kubectl -n commerce port-forward svc/commerce-api 8000:80 8080:80
 
 k8s-status: ## Show local Kubernetes resources
-	kubectl -n commerce get pods,svc,configmap
+	kubectl -n commerce get pods,svc,configmap,pvc,cronjob
+
+k8s-validate: ## Validate Kubernetes manifests (kustomize + kubeconform)
+	for dir in deploy/k8s/overlays/local deploy/k8s/overlays/production \
+		deploy/k8s/backup/overlays/local deploy/k8s/backup/overlays/production; do \
+		$(KUSTOMIZE) build "$$dir" | $(KUBECONFORM) -strict -summary -kubernetes-version $(K8S_VERSION) -; \
+	done
+	$(KUSTOMIZE) build deploy/gitops | $(KUBECONFORM) -strict -summary -ignore-missing-schemas -
+
+backup-bootstrap: ## Create the pgBackRest stanza (local cluster)
+	kubectl -n commerce exec postgres-0 -- pgbackrest --stanza=commerce --config=/etc/pgbackrest/pgbackrest.conf stanza-create
+
+backup-full: ## Run a full pgBackRest backup (local cluster)
+	kubectl -n commerce exec postgres-0 -- pgbackrest --stanza=commerce --config=/etc/pgbackrest/pgbackrest.conf backup --type=full
+
+backup-diff: ## Run a differential pgBackRest backup (local cluster)
+	kubectl -n commerce exec postgres-0 -- pgbackrest --stanza=commerce --config=/etc/pgbackrest/pgbackrest.conf backup --type=diff
+
+backup-check: ## Check pgBackRest configuration/archive (local cluster)
+	kubectl -n commerce exec postgres-0 -- pgbackrest --stanza=commerce --config=/etc/pgbackrest/pgbackrest.conf check
+
+backup-info: ## Show pgBackRest backup info (local cluster)
+	kubectl -n commerce exec postgres-0 -- pgbackrest --stanza=commerce --config=/etc/pgbackrest/pgbackrest.conf info
+
+restore-drill: ## Restore latest backup into a temporary pod and verify (local cluster)
+	./scripts/restore-drill.sh

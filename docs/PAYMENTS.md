@@ -11,7 +11,9 @@ class PaymentProvider(ABC):
     name: ClassVar[str]
     capabilities: ClassVar[PaymentCapabilities]
 
-    async def create_payment(*, order_number, amount, currency, customer_email) -> PaymentIntent: ...
+    async def create_payment(
+        *, order_number, amount, currency, customer_email
+    ) -> PaymentIntent: ...
     def parse_webhook(payload: bytes, headers: Mapping[str, str]) -> PaymentEventData: ...
     async def refund(*, reference, amount, currency) -> RefundResult: ...  # opcional
 ```
@@ -44,11 +46,13 @@ strings específicas de gateway.
 from app.payments.base import PaymentCapabilities, ProviderConfig
 from app.payments.registry import ProviderSpec, register_provider
 
+
 def factory(config: ProviderConfig) -> MyProvider:
     return MyProvider(
         api_key=config.options["api_key"],
         webhook_secret=config.webhook_secret,
     )
+
 
 register_provider(
     ProviderSpec(

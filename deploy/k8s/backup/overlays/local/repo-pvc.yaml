@@ -1,0 +1,13 @@
+# Local pgBackRest POSIX repository (backups + WAL archive).
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: pgbackrest-repo
+  labels:
+    app.kubernetes.io/name: pgbackrest
+    app.kubernetes.io/component: backup
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 5Gi

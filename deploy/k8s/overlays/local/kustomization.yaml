@@ -4,6 +4,7 @@ namespace: commerce
 resources:
   - ../../base
   - infra.yaml
+  - ../../backup/overlays/local
 images:
   - name: ghcr.io/your-org/commerce-api
     newName: commerce-api

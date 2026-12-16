@@ -1,0 +1,13 @@
+# Optional overlay for SELF-MANAGED PostgreSQL with S3-compatible object
+# storage (AWS S3, Ceph RADOS Gateway, SeaweedFS, etc.).
+# Managed PostgreSQL (RDS/Cloud SQL/CNPG) should rely on the provider's PITR
+# instead. Do not include this overlay in deploy/k8s/overlays/production unless
+# you run your own PostgreSQL StatefulSet named `postgres` with the same
+# pgbackrest-config ConfigMap and repo credentials mounted.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: commerce
+resources:
+  - ../../base
+patches:
+  - path: patch-configmap-s3.yaml

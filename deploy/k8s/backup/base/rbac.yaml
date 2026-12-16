@@ -1,0 +1,42 @@
+# Backup jobs run pgBackRest inside the PostgreSQL pod via `kubectl exec` so
+# it has direct access to the data directory and the repository volume.
+# Permissions are scoped to the single StatefulSet pod `postgres-0`.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: pgbackrest
+  labels:
+    app.kubernetes.io/name: pgbackrest
+    app.kubernetes.io/component: backup
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: pgbackrest-exec
+  labels:
+    app.kubernetes.io/name: pgbackrest
+    app.kubernetes.io/component: backup
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    resourceNames: ["postgres-0"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["pods/exec"]
+    resourceNames: ["postgres-0"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: pgbackrest-exec
+  labels:
+    app.kubernetes.io/name: pgbackrest
+    app.kubernetes.io/component: backup
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: pgbackrest-exec
+subjects:
+  - kind: ServiceAccount
+    name: pgbackrest

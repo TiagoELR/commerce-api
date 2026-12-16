@@ -35,9 +35,13 @@ app/
   worker.py     consumidor do outbox (e-mail com retry/backoff)
 migrations/     migrações Alembic
 tests/          testes de integração e unitários
-deploy/k8s/     manifests base + overlays
+deploy/k8s/     manifests base + overlays (API, worker, Postgres local)
+deploy/k8s/backup/ pgBackRest (config, CronJobs, overlay POSIX local e S3)
+deploy/gitops/  AppProject + Application do Argo CD
 deploy/observability/ regras de alerta Prometheus + dashboard Grafana
-docs/           arquitetura, segurança, observabilidade e implantação
+deploy/postgres/ imagem local postgres:16 + pgBackRest
+scripts/        drill de restore do backup
+docs/           arquitetura, segurança, observabilidade, backup, GitOps e implantação
 ```
 
 ## Rodando localmente
@@ -160,10 +164,32 @@ A limpeza diária (`python -m app.cli cleanup`) remove tokens expirados,
 idempotency keys antigas, outbox já entregue/morto e abandona/esvazia carrinhos
 parados, conforme `CLEANUP_*_DAYS`.
 
+## Kubernetes, backup e GitOps
+
+O overlay local (`deploy/k8s/overlays/local`) usa PostgreSQL em StatefulSet
+com PVC e **pgBackRest** (WAL contínuo + full semanal + diff diário + check
+diário), além de API, worker, Redis e CronJob de limpeza.
+
+```bash
+make k8s-deploy        # build da API + apply do overlay local
+make k8s-validate      # kustomize v5.8.3 + kubeconform v0.8.0 (offline)
+make backup-info       # stanza, backups e WAL arquivado
+make backup-full       # backup completo sob demanda
+make restore-drill     # restaura em PVC/pod temporário, valida e limpa
+```
+
+Em produção auto-gerenciada, o overlay `deploy/k8s/backup/overlays/production`
+troca o repositório POSIX por S3-compatível (AWS S3, Ceph, SeaweedFS) com
+cifra AES-256. Para entrega contínua, `deploy/gitops/` contém `AppProject` e
+`Application` do **Argo CD** (Apache-2.0) com hooks de migração (`PreSync`) e
+do stanza (`PostSync`).
+
 ## Documentação
 
 - [Arquitetura](docs/ARCHITECTURE.md)
 - [Plano de implantação](docs/DEPLOYMENT.md) (inclui deploy local em Kubernetes)
+- [Backup e recuperação](docs/BACKUP.md)
+- [GitOps com Argo CD](docs/GITOPS.md)
 - [Segurança](docs/SECURITY.md)
 - [Observabilidade](docs/OBSERVABILITY.md)
 - [Pagamentos](docs/PAYMENTS.md)

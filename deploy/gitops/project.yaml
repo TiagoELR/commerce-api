@@ -1,0 +1,35 @@
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: commerce
+  namespace: argocd
+  labels:
+    app.kubernetes.io/part-of: commerce
+spec:
+  description: Commerce API
+  sourceRepos:
+    - https://github.com/your-org/commerce-api.git
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: commerce
+  clusterResourceWhitelist:
+    - group: ""
+      kind: Namespace
+  namespaceResourceBlacklist:
+    - group: ""
+      kind: ResourceQuota
+  orphanedResources:
+    warn: true
+  syncWindows:
+    - kind: allow
+      schedule: "0 6 * * *"
+      duration: 4h
+      applications:
+        - "*"
+      manualSync: true
+    - kind: deny
+      schedule: "0 0 * * 0"
+      duration: 2h
+      applications:
+        - "*"
+      manualSync: false

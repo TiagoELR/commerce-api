@@ -1,0 +1,28 @@
+# Shared by PostgreSQL (archive_command) and the backup CronJobs.
+# Local default: POSIX repository on the pgbackrest-repo PVC.
+# Production: patch repo1-* for S3-compatible storage (see overlays/production).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: pgbackrest-config
+  labels:
+    app.kubernetes.io/name: pgbackrest
+    app.kubernetes.io/component: backup
+data:
+  pgbackrest.conf: |
+    [global]
+    repo1-type=posix
+    repo1-path=/var/lib/pgbackrest
+    repo1-retention-full=2
+    repo1-retention-diff=7
+    log-path=/var/log/pgbackrest
+    log-level-console=info
+    log-level-file=detail
+    process-max=2
+    start-fast=y
+    delta=y
+
+    [commerce]
+    pg1-path=/var/lib/postgresql/data/pgdata
+    pg1-port=5432
+    pg1-user=commerce

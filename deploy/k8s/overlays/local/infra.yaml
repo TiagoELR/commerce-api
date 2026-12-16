@@ -1,5 +1,6 @@
 # Local-only dependencies: PostgreSQL and Redis inside the cluster.
-# Data is ephemeral (emptyDir) - suitable for development clusters only.
+# PostgreSQL persists on a PVC and archives WAL to the pgBackRest repo PVC
+# (see deploy/k8s/backup). Redis remains ephemeral by design.
 apiVersion: v1
 kind: Service
 metadata:
@@ -15,12 +16,13 @@ spec:
       targetPort: postgres
 ---
 apiVersion: apps/v1
-kind: Deployment
+kind: StatefulSet
 metadata:
   name: postgres
   labels:
     app.kubernetes.io/name: postgres
 spec:
+  serviceName: postgres
   replicas: 1
   selector:
     matchLabels:
@@ -30,13 +32,31 @@ spec:
       labels:
         app.kubernetes.io/name: postgres
     spec:
+      securityContext:
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: postgres
-          image: postgres:16-alpine
+          image: commerce-postgres:16-local
+          imagePullPolicy: IfNotPresent
+          args:
+            - -c
+            - wal_level=replica
+            - -c
+            - archive_mode=on
+            - -c
+            - archive_command=pgbackrest --stanza=commerce --config=/etc/pgbackrest/pgbackrest.conf archive-push %p
+            - -c
+            - archive_timeout=60
           ports:
             - name: postgres
               containerPort: 5432
           env:
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
             - name: POSTGRES_USER
               value: commerce
             - name: POSTGRES_PASSWORD
@@ -48,6 +68,11 @@ spec:
               command: ["pg_isready", "-U", "commerce", "-d", "commerce"]
             periodSeconds: 5
             failureThreshold: 12
+          livenessProbe:
+            exec:
+              command: ["pg_isready", "-U", "commerce", "-d", "commerce"]
+            periodSeconds: 15
+            failureThreshold: 6
           resources:
             requests:
               cpu: 100m
@@ -58,9 +83,30 @@ spec:
           volumeMounts:
             - name: data
               mountPath: /var/lib/postgresql/data
+            - name: pgbackrest-config
+              mountPath: /etc/pgbackrest
+              readOnly: true
+            - name: pgbackrest-repo
+              mountPath: /var/lib/pgbackrest
+            - name: pgbackrest-log
+              mountPath: /var/log/pgbackrest
       volumes:
-        - name: data
+        - name: pgbackrest-config
+          configMap:
+            name: pgbackrest-config
+        - name: pgbackrest-repo
+          persistentVolumeClaim:
+            claimName: pgbackrest-repo
+        - name: pgbackrest-log
           emptyDir: {}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 2Gi
 ---
 apiVersion: v1
 kind: Service
