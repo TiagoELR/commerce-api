@@ -1,0 +1,119 @@
+"""Outbox worker loop, metrics startup and CLI argument handling."""
+
+from __future__ import annotations
+
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+
+import app.worker as worker_module
+from app.core.config import get_settings
+
+
+class _FakeEvent:
+    def __init__(self) -> None:
+        self._set = False
+        self.wait_calls = 0
+
+    def set(self) -> None:
+        self._set = True
+
+    def is_set(self) -> bool:
+        return self._set
+
+    async def wait(self) -> bool:
+        self.wait_calls += 1
+        if not self._set and self.wait_calls == 1:
+            raise TimeoutError
+        return True
+
+
+class _FakeLoop:
+    def __init__(self) -> None:
+        self.handlers: dict[object, object] = {}
+
+    def add_signal_handler(self, sig: object, callback: object) -> None:
+        self.handlers[sig] = callback
+
+
+def _install_fake_asyncio(monkeypatch: pytest.MonkeyPatch) -> list[_FakeEvent]:
+    events: list[_FakeEvent] = []
+
+    class _Event(_FakeEvent):
+        def __init__(self) -> None:
+            super().__init__()
+            events.append(self)
+
+    fake_asyncio = SimpleNamespace(
+        Event=_Event,
+        get_running_loop=lambda: _FakeLoop(),
+        wait_for=asyncio.wait_for,
+    )
+    monkeypatch.setattr(worker_module, "asyncio", fake_asyncio)
+    return events
+
+
+def test_worker_main_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[bool] = []
+
+    async def fake_run(*, once: bool = False) -> None:
+        calls.append(once)
+
+    monkeypatch.setattr(worker_module, "run", fake_run)
+
+    assert worker_module.main(["--once"]) == 0
+    assert calls == [True]
+
+
+async def test_worker_loop_starts_metrics_and_exits_on_stop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events = _install_fake_asyncio(monkeypatch)
+    ports: list[int] = []
+    dispatch_calls: list[int] = []
+
+    async def noop() -> None:
+        return None
+
+    async def fake_dispatch() -> int:
+        dispatch_calls.append(1)
+        events[0].set()
+        return 1
+
+    monkeypatch.setattr(worker_module, "start_http_server", lambda port: ports.append(port))
+    monkeypatch.setattr(worker_module, "dispatch_batch", fake_dispatch)
+    monkeypatch.setattr(worker_module, "dispose_engine", noop)
+
+    await worker_module.run(once=False)
+
+    assert dispatch_calls == [1]
+    assert ports == [get_settings().worker_metrics_port]
+
+
+async def test_worker_loop_survives_metrics_error_and_empty_poll(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events = _install_fake_asyncio(monkeypatch)
+    dispatch_calls: list[int] = []
+
+    async def noop() -> None:
+        return None
+
+    def fail_metrics(_port: int) -> None:
+        raise OSError("port already in use")
+
+    async def fake_dispatch() -> int:
+        dispatch_calls.append(1)
+        if len(dispatch_calls) > 1:
+            events[0].set()
+        return 0
+
+    monkeypatch.setattr(worker_module, "start_http_server", fail_metrics)
+    monkeypatch.setattr(worker_module, "dispatch_batch", fake_dispatch)
+    monkeypatch.setattr(worker_module, "dispose_engine", noop)
+
+    await worker_module.run(once=False)
+
+    assert dispatch_calls == [1, 1]
+    assert events[0].wait_calls == 2

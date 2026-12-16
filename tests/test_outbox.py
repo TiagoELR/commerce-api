@@ -118,6 +118,64 @@ async def test_outbox_retries_then_dead_letters(outbox_delivery: None, monkeypat
     assert await dispatch_batch() == 0
 
 
+async def test_outbox_retries_incomplete_payload(outbox_delivery: None) -> None:
+    async with SessionFactory() as session:
+        repo = OutboxRepository(session)
+        await repo.enqueue(
+            topic=TOPIC_VERIFICATION,
+            payload={"to": "missing-token@example.com"},
+        )
+        await session.commit()
+
+    assert await dispatch_batch() == 1
+    [message] = await _messages()
+    assert message.status == PENDING
+    assert message.attempts == 1
+    assert "incomplete" in (message.last_error or "")
+    assert message.processed_at is None
+
+
+async def test_outbox_retries_unknown_topic(outbox_delivery: None) -> None:
+    async with SessionFactory() as session:
+        repo = OutboxRepository(session)
+        await repo.enqueue(
+            topic="email.unknown",
+            payload={"to": "unknown@example.com", "token": "t0ken"},
+        )
+        await session.commit()
+
+    assert await dispatch_batch() == 1
+    [message] = await _messages()
+    assert message.status == PENDING
+    assert message.attempts == 1
+    assert "unknown outbox topic" in (message.last_error or "")
+
+
+async def test_password_reset_outbox_message_is_delivered(
+    outbox_delivery: None, monkeypatch
+) -> None:
+    sent: dict[str, str] = {}
+
+    async def capture(to: str, token: str) -> None:
+        sent["to"] = to
+        sent["token"] = token
+
+    monkeypatch.setattr("app.services.outbox.send_password_reset_email", capture)
+    async with SessionFactory() as session:
+        repo = OutboxRepository(session)
+        await repo.enqueue(
+            topic=TOPIC_RECOVERY,
+            payload={"to": "reset@example.com", "token": "reset-token"},
+        )
+        await session.commit()
+
+    assert await dispatch_batch() == 1
+    [message] = await _messages()
+    assert message.status == SENT
+    assert message.attempts == 1
+    assert sent == {"to": "reset@example.com", "token": "reset-token"}
+
+
 async def test_stale_processing_messages_are_requeued(outbox_delivery: None) -> None:
     async with SessionFactory() as session:
         repo = OutboxRepository(session)

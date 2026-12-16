@@ -53,5 +53,9 @@ async def readiness(response: Response, uow: Uow) -> HealthStatus | JSONResponse
     if not database_ok:
         # Only the database is a hard dependency; Redis degrades features (rate
         # limiting, token denylist) but the API stays available.
-        return JSONResponse(content=payload.model_dump(mode="json"), status_code=503)
+        return JSONResponse(
+            content=payload.model_dump(mode="json"),
+            status_code=503,
+            headers={"Cache-Control": "no-store"},
+        )
     return payload

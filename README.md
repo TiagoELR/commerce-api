@@ -101,13 +101,15 @@ make test        # ou: uv run pytest -q
 make cov         # cobertura com gate de 70%
 ```
 
-Cobertura atual (79 testes, ~90% de cobertura de branches): fluxo de
+Cobertura atual (109 testes, ~95% de cobertura de branches): fluxo de
 cadastro/verificação/reenvio/login, rotação e reuso de refresh, logout com
 denylist, reset de senha, perfil, RBAC, CRUD de catálogo/cupons, endereços,
 carrinho, checkout com cupom, baixa/restauração de estoque, webhook assinado,
-idempotência de checkout e testes de concorrência (overselling, `max_uses`,
+idempotência de checkout, testes de concorrência (overselling, `max_uses`,
 webhooks duplicados, corrida cancelamento x pagamento, criação de carrinho e
-rotação de refresh).
+rotação de refresh), health check degradado (Postgres/Redis), validação de
+configuração de produção, CLI administrativa, worker do outbox e payloads
+inválidos no outbox.
 
 ## Testes de carga
 
