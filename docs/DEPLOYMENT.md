@@ -214,6 +214,10 @@ Notas do ambiente local:
 - Validação offline dos manifests: `make k8s-validate` (kustomize v5.8.3 +
   kubeconform v0.8.0); deploy contínuo com Argo CD em
   [GITOPS.md](GITOPS.md).
+- `make k8s-deploy` recompila a imagem, aplica o overlay e reinicia API/worker
+  para garantir que a tag local `commerce-api:local` atualizada seja usada.
+- Testes de carga locais com k6: seed dedicado, `make load-*` e resultados de
+  referência em [LOAD_TESTING.md](LOAD_TESTING.md).
 
 ## 9. Capacidade inicial sugerida
 

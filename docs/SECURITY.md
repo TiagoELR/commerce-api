@@ -35,7 +35,12 @@
 - Headers: `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`,
   `Content-Security-Policy`, `Cache-Control: no-store` e HSTS em produção.
 - Rate limit por IP: login 10/min, cadastro 5/5min, recuperação 5/5min, refresh
-  30/min. Falha aberta se o Redis cair (logs de warning).
+  30/min. Falha aberta se o Redis cair (logs de warning). Atrás do ingress,
+  `FORWARDED_ALLOW_IPS` deve listar apenas os IPs confiáveis do proxy; nunca use
+  `*` em produção.
+- Testes de carga usam `X-Forwarded-For` com IPs sintéticos da faixa RFC 2544
+  apenas em ambientes locais/staging com proxy confiável; isso não desativa o
+  rate limit e não deve ser replicado em produção ([LOAD_TESTING.md](LOAD_TESTING.md)).
 - Payloads limitados por Pydantic (`max_length`, faixas numéricas) e timeout de
   proxy no ingress.
 - Erros não expõem stack trace; respostas seguem RFC 9457 com `request_id`.
@@ -94,4 +99,5 @@
 - [ ] Backup PITR + restore testado
 - [ ] Alertas de 5xx, latência, saturação de conexões e falha de migração
 - [ ] Scan de imagem e dependências sem críticos
-- [ ] Teste de carga no checkout (lock de estoque) e no login (Argon2)
+- [ ] Teste de carga no checkout (lock de estoque) e no login (Argon2) em staging
+  com réplicas e limites de produção (cenários em [LOAD_TESTING.md](LOAD_TESTING.md))

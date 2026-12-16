@@ -4,10 +4,10 @@ KUSTOMIZE ?= kustomize
 KUBECONFORM ?= kubeconform
 K8S_VERSION ?= 1.34.0
 
-.PHONY: help install run worker cleanup test cov lint fmt type migrate revision up down logs admin lock audit k8s-forward k8s-deploy k8s-status k8s-validate backup-bootstrap backup-full backup-diff backup-check backup-info restore-drill
+.PHONY: help install run worker cleanup test cov lint fmt type migrate revision up down logs admin lock audit k8s-forward k8s-deploy k8s-status k8s-validate backup-bootstrap backup-full backup-diff backup-check backup-info restore-drill load-seed load-login load-checkout-hot load-checkout-race load-webhooks load-all
 
 help:
-	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "%-12s %s\n", $$1, $$2}'
+	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "%-20s %s\n", $$1, $$2}'
 
 install: ## Install package with dev dependencies from uv.lock
 	$(UV) sync --frozen --extra dev
@@ -63,7 +63,9 @@ admin: ## Create an admin (make admin email=you@example.com)
 k8s-deploy: ## Build image and deploy local Kubernetes overlay
 	docker build -t commerce-api:local .
 	kubectl apply -k deploy/k8s/overlays/local
+	kubectl -n commerce rollout restart deployment/commerce-api deployment/commerce-worker
 	kubectl -n commerce rollout status deployment/commerce-api --timeout=180s
+	kubectl -n commerce rollout status deployment/commerce-worker --timeout=180s
 
 k8s-forward: ## Expose local Kubernetes API on :8000 and :8080
 	kubectl -n commerce port-forward svc/commerce-api 8000:80 8080:80
@@ -95,3 +97,24 @@ backup-info: ## Show pgBackRest backup info (local cluster)
 
 restore-drill: ## Restore latest backup into a temporary pod and verify (local cluster)
 	./scripts/restore-drill.sh
+
+load-seed: ## Seed verified users for k6 load tests (dedicated DB only)
+	$(UV) run python scripts/seed_load.py
+
+load-login: ## k6 login/Argon2 load scenario (VUS=3 DURATION=15s)
+	./load/run.sh scenarios/login.js
+
+load-checkout-hot: ## k6 hot checkout load scenario (VUS=8 DURATION=15s)
+	./load/run.sh scenarios/checkout-hot.js
+
+load-checkout-race: ## k6 concurrent stock/coupon race (RACE_USERS=10)
+	./load/run.sh scenarios/checkout-race.js
+
+load-webhooks: ## k6 duplicate webhook race (VUS=20, WEBHOOK_SECRET required)
+	./load/run.sh scenarios/webhooks-concurrent.js
+
+load-all: ## Run all k6 load scenarios sequentially
+	./load/run.sh scenarios/login.js
+	./load/run.sh scenarios/checkout-hot.js
+	./load/run.sh scenarios/checkout-race.js
+	./load/run.sh scenarios/webhooks-concurrent.js

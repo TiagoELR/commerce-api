@@ -17,6 +17,7 @@ plugáveis e webhooks idempotentes.
 | Observabilidade | structlog (JSON + trace_id), Prometheus (HTTP/negócio/pool), OpenTelemetry (OTLP), Sentry |
 | Assincronia | Outbox transacional + worker com retry/backoff + CronJob de retenção |
 | Testes | pytest + pytest-asyncio + httpx + fakeredis |
+| Carga | k6 (Apache-2.0) via binário local ou imagem oficial Docker |
 | Deploy | Docker multi-stage, Kubernetes (Kustomize), GitHub Actions |
 
 ## Estrutura
@@ -40,8 +41,9 @@ deploy/k8s/backup/ pgBackRest (config, CronJobs, overlay POSIX local e S3)
 deploy/gitops/  AppProject + Application do Argo CD
 deploy/observability/ regras de alerta Prometheus + dashboard Grafana
 deploy/postgres/ imagem local postgres:16 + pgBackRest
-scripts/        drill de restore do backup
-docs/           arquitetura, segurança, observabilidade, backup, GitOps e implantação
+scripts/        seed de carga e drill de restore do backup
+load/           cenários k6 e wrapper Docker (lib, login, checkout, webhooks)
+docs/           arquitetura, segurança, observabilidade, backup, GitOps, carga e implantação
 ```
 
 ## Rodando localmente
@@ -106,6 +108,25 @@ carrinho, checkout com cupom, baixa/restauração de estoque, webhook assinado,
 idempotência de checkout e testes de concorrência (overselling, `max_uses`,
 webhooks duplicados, corrida cancelamento x pagamento, criação de carrinho e
 rotação de refresh).
+
+## Testes de carga
+
+Os cenários de carga usam **k6** (Apache-2.0) e exercitam login/Argon2,
+checkout concorrente com estoque/cupom, corrida por 1 unidade e webhooks
+duplicados. Seede os usuários dedicados e rode com Docker (não exige k6 local):
+
+```bash
+# banco local do compose; no cluster local use port-forward para o Postgres
+.venv/bin/python scripts/seed_load.py --users 30
+
+make load-login
+make load-checkout-hot
+make load-checkout-race
+WEBHOOK_SECRET="<secret>" make load-webhooks
+```
+
+Detalhes de parâmetros, isolamento de rate limit, thresholds, resultados
+locais e troubleshooting em [docs/LOAD_TESTING.md](docs/LOAD_TESTING.md).
 
 ## Endpoints principais
 
@@ -198,6 +219,7 @@ do stanza (`PostSync`).
 - [Segurança](docs/SECURITY.md)
 - [Observabilidade](docs/OBSERVABILITY.md)
 - [Pagamentos](docs/PAYMENTS.md)
+- [Testes de carga](docs/LOAD_TESTING.md)
 
 ## Licença
 
