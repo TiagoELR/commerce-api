@@ -17,7 +17,7 @@ spec:
     - from:
         - namespaceSelector:
             matchLabels:
-              kubernetes.io/metadata.name: monitoring
+              kubernetes.io/metadata.name: observability
       ports:
         - protocol: TCP
           port: 9100
@@ -44,6 +44,14 @@ spec:
       ports:
         - protocol: TCP
           port: 4318
+    # Local/cluster SMTP relay (Mailpit) in the mail namespace.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: mail
+      ports:
+        - protocol: TCP
+          port: 1025
     # SMTP and provider APIs.
     - to:
         - ipBlock:

@@ -1,0 +1,25 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: alertmanager-config
+  labels:
+    app.kubernetes.io/name: alertmanager
+data:
+  alertmanager.yml: |
+    global:
+      smtp_smarthost: mailpit.mail.svc.cluster.local:1025
+      smtp_from: alertmanager@commerce.local
+      smtp_require_tls: false
+
+    route:
+      receiver: mailpit
+      group_by: ["alertname", "namespace"]
+      group_wait: 10s
+      group_interval: 5m
+      repeat_interval: 4h
+
+    receivers:
+      - name: mailpit
+        email_configs:
+          - to: ops@commerce.local
+            send_resolved: true

@@ -162,42 +162,82 @@ detalhados em [`OBSERVABILITY.md`](OBSERVABILITY.md).
   semanalmente via Dependabot.
 - Teste restore de backup trimestralmente e o fluxo de rollback em staging.
 
-## 10. Ambiente local (Docker Desktop Kubernetes)
+## 10. Cluster local completo (Docker Desktop Kubernetes)
 
-O overlay `deploy/k8s/overlays/local` sobe a API com 1 réplica, PostgreSQL
-(StatefulSet `postgres-0` com PVC persistente + pgBackRest/WAL archiving) e
-Redis (efêmero) no cluster, sem Ingress/NetworkPolicy da API/HPA/PDB. Inclui
-também os CronJobs de backup (`pgbackrest-full/diff/check`). O acesso é feito
-por `port-forward`.
+O cluster local single-node sobe **todos os componentes como workloads
+separados** em namespaces próprios: plataforma de ingress/métricas, stack de
+observabilidade, servidor SMTP de desenvolvimento e a aplicação commerce.
+
+Pré-requisitos: Docker Desktop com Kubernetes habilitado (recomendado alocar
+pelo menos 4 CPUs e 4–6 GiB de memória), `kubectl`, `kustomize`, `kubeconform`
+e `openssl` no `PATH`.
 
 ```bash
-# 1. Build das imagens locais (API e Postgres + pgBackRest)
-docker build -t commerce-api:local .
-docker build -t commerce-postgres:16-local deploy/postgres
+# Bootstrap idempotente: build das imagens locais, apply da plataforma,
+# segredos/TLS, overlay commerce, espera dos rollouts e da migração.
+make cluster-up
 
-# 2. Namespace + segredos (dados de exemplo apenas para o cluster local)
-kubectl create namespace commerce
-kubectl -n commerce create secret generic commerce-api-secrets \
-  --from-literal=SECRET_KEY="$(openssl rand -base64 48)" \
-  --from-literal=DATABASE_URL="postgresql+asyncpg://commerce:commerce@postgres:5432/commerce" \
-  --from-literal=REDIS_URL="redis://redis:6379/0" \
-  --from-literal=PAYMENT_WEBHOOK_SECRET="$(openssl rand -hex 32)"
+# Visão consolidada de nodes, pods, services, HPA, PDB, NetworkPolicies e PVCs
+make cluster-status
 
-# 3. Deploy + migração + stanza do pgBackRest
-kubectl apply -k deploy/k8s/overlays/local
-kubectl -n commerce rollout status statefulset/postgres --timeout=180s
-kubectl -n commerce wait --for=condition=complete job/pgbackrest-stanza-create --timeout=300s
-kubectl -n commerce wait --for=condition=complete job/commerce-api-migrate --timeout=300s
-kubectl -n commerce rollout status deployment/commerce-api --timeout=180s
-kubectl -n commerce rollout status deployment/commerce-worker --timeout=180s
+# Port-forwards para ingress, Grafana, Prometheus, Alertmanager, Mailpit,
+# Tempo e Loki (deixe o terminal aberto)
+make cluster-forward
+```
 
-# 4. Acesso + admin
-make k8s-forward
+O script `scripts/local-cluster.sh up` executa, de forma idempotente:
+
+1. `kubectl apply -k deploy/k8s/platform` (namespaces `ingress-nginx`,
+   `kube-system`, `observability` e `mail`);
+2. build das imagens locais `commerce-api:local` e
+   `commerce-postgres:16-local` (use `SKIP_BUILD=1 ./scripts/local-cluster.sh up`
+   para reutilizar as imagens já construídas);
+3. espera de rollout dos componentes da plataforma e dos Jobs de admissão do
+   ingress-nginx;
+4. criação do namespace `commerce`, do Secret `commerce-api-secrets` (apenas
+   se ainda não existir) e do Secret TLS self-signed `commerce-api-tls` para
+   `api.localhost`;
+5. apply do overlay `deploy/k8s/overlays/local`, espera do Postgres/Redis/Job
+   de migração e `rollout restart` da API e do worker para garantir que a imagem
+   local atualizada seja usada.
+
+### Componentes do cluster local
+
+| Namespace | Componentes | Função |
+|---|---|---|
+| `ingress-nginx` | `ingress-nginx-controller` (Service NodePort `30080`/`30443`) e Jobs de admissão | Ingress com TLS; bloqueia `/metrics` com HTTP 403 via `server-snippet` |
+| `kube-system` | `metrics-server` (`--kubelet-insecure-tls` para o kubelet do Docker Desktop) | Métricas de CPU/memória para `kubectl top` e HPA |
+| `observability` | `prometheus`, `alertmanager`, `grafana`, `kube-state-metrics`, `otel-collector`, `tempo`, `loki`, `promtail` | Métricas, alertas, dashboards, traces e logs |
+| `mail` | `mailpit` (SMTP `1025`, UI/API HTTP `8025`) | Captura SMTP local; recebe e-mails do worker e do Alertmanager |
+| `commerce` | `postgres` StatefulSet + PVC + pgBackRest, `redis`, 2 réplicas de `commerce-api`, `commerce-worker`, Job de migração, CronJobs de backup/cleanup, HPA `2–4`, PDB `minAvailable: 1`, NetworkPolicies e Ingress | Aplicação e dependências |
+
+### Endpoints após `make cluster-forward`
+
+| Serviço | URL | Observação |
+|---|---|---|
+| API HTTP | `http://api.localhost:8080` | redireciona para HTTPS; use `curl --resolve api.localhost:8080:127.0.0.1` |
+| API HTTPS | `https://api.localhost:8443` | certificado self-signed (`curl -k --resolve api.localhost:8443:127.0.0.1`) |
+| Grafana | `http://localhost:3000` | `admin` / `admin`; datasources e dashboard provisionados |
+| Prometheus | `http://localhost:9090` | targets, regras e alertas |
+| Alertmanager | `http://localhost:9093` | envia alertas por e-mail para o Mailpit |
+| Mailpit | `http://localhost:8025` | UI/API (`/api/v1/messages`) com SMTP em `1025` |
+| Tempo | `http://localhost:3200` | API de traces OTLP |
+| Loki | `http://localhost:3100` | API de logs |
+
+O Ingress também responde diretamente nas NodePorts `http://127.0.0.1:30080`
+e `https://127.0.0.1:30443` (com `Host: api.localhost`).
+
+```bash
+curl -fsS -k --resolve api.localhost:8443:127.0.0.1 \
+  https://api.localhost:8443/health/ready
+# 403 esperado: /metrics não é exposto pelo Ingress
+curl -k -o /dev/null -w '%{http_code}\n' --resolve api.localhost:8443:127.0.0.1 \
+  https://api.localhost:8443/metrics
 kubectl -n commerce exec deployment/commerce-api -- \
   python -m app.cli create-admin --email admin@commerce.dev
 ```
 
-Notas do ambiente local:
+### Decisões e notas do ambiente local
 
 - **Migração de instalações antigas (Postgres em `emptyDir`)**: o Deployment
   `postgres` foi substituído por um StatefulSet com PVC; os dados antigos são
@@ -207,29 +247,50 @@ Notas do ambiente local:
 - Se o Job de migração ou o `pgbackrest-stanza-create` esgotarem as tentativas
   por o Postgres ainda não estar pronto, delete o Job e reaplique o overlay (ou
   rode `make backup-bootstrap`).
-- `ENVIRONMENT=staging` é usado para expor Swagger em `/docs`; o overlay de
-  produção mantém as validações rígidas (`ENVIRONMENT=production`).
+- `ENVIRONMENT=staging` é usado para expor Swagger em `/docs` e emitir logs
+  JSON (o renderer JSON é usado em `staging`/`production`; `local`/`test`
+  usam console). O overlay de produção mantém as validações rígidas
+  (`ENVIRONMENT=production`).
+- E-mail usa `EMAIL_BACKEND=smtp` apontando para
+  `mailpit.mail.svc.cluster.local:1025` (`SMTP_STARTTLS=false`) e
+  `EMAIL_DELIVERY=outbox`: a API grava no outbox e o `commerce-worker` entrega
+  no Mailpit. A UI/API do Mailpit permite inspecionar o link de verificação e
+  os alertas do Alertmanager.
 - Os probes enviam `Host: localhost` (o `TrustedHostMiddleware` rejeita o IP do
-  pod); no overlay de produção o Host é `api.example.com`.
-- E-mail usa `EMAIL_BACKEND=console` + `EMAIL_DELIVERY=outbox`: a API grava no
-  outbox e o worker imprime o link
-  (`kubectl -n commerce logs deployment/commerce-worker | grep verify-email`).
+  pod); no overlay de produção o Host é `api.example.com`. O overlay local
+  inclui `*` em `ALLOWED_HOSTS` para o scrape do Prometheus por IP do pod; a
+  NetworkPolicy restringe o ingresso às portas `8000`/`9100` aos namespaces
+  `ingress-nginx` e `observability`.
+- `OTEL_ENABLED=true` com `OTEL_TRACES_SAMPLE_RATIO=1.0` exportando para
+  `otel-collector.observability.svc.cluster.local:4318`; o collector envia para
+  o Tempo. O Prometheus descobre os pods da API/worker via Kubernetes SD e
+  carrega as regras nativas geradas de `deploy/observability/`.
+- O Promtail roda como DaemonSet com `HOSTNAME=spec.nodeName` (o Promtail 3
+  filtra pods pelo nó usando essa variável), monta `/var/log/pods` e
+  `/var/lib/docker/containers` e usa o stage `docker` porque o Docker Desktop
+  grava logs em JSON Docker. Em nós containerd/CRI, troque `docker` por `cri`.
 - Se o worker não estiver rodando, e-mails ficam `pending` em
   `outbox_messages`; nada é perdido. Rode `python -m app.worker --once` para
   drenar um lote manualmente.
 - Em Docker Desktop as imagens locais ficam disponíveis ao cluster com
   `imagePullPolicy: IfNotPresent`; não é necessário registry.
-- O `port-forward` morre ao fechar o terminal; use `make k8s-forward` para
-  reabrir (portas 8000 e 8080).
+- O `port-forward` morre ao fechar o terminal; use `make cluster-forward` para
+  reabrir toda a stack ou `make k8s-forward` apenas para a API (`8000`/`8080`).
 - Backup/restore local: `make backup-info`, `make backup-full`,
   `make backup-check` e `make restore-drill` ([BACKUP.md](BACKUP.md)).
-- Validação offline dos manifests: `make k8s-validate` (kustomize v5.8.3 +
-  kubeconform v0.8.0); deploy contínuo com Argo CD em
-  [GITOPS.md](GITOPS.md).
-- `make k8s-deploy` recompila a imagem, aplica o overlay e reinicia API/worker
-  para garantir que a tag local `commerce-api:local` atualizada seja usada.
+- Validação offline dos manifests (inclui `deploy/k8s/platform`):
+  `make k8s-validate` (kustomize v5.8.3 + kubeconform v0.8.0); deploy contínuo
+  com Argo CD em [GITOPS.md](GITOPS.md).
+- `make k8s-deploy` recompila a imagem, aplica apenas o overlay e reinicia
+  API/worker; `make cluster-up` é o bootstrap completo da plataforma + app.
 - Testes de carga locais com k6: seed dedicado, `make load-*` e resultados de
   referência em [LOAD_TESTING.md](LOAD_TESTING.md).
+- Troubleshooting rápido: pods `Pending` indicam memória insuficiente no Docker
+  Desktop; se uma porta do `cluster-forward` estiver ocupada, encerre o
+  processo antigo (`pgrep -af port-forward`); se o Promtail ficar `Not ready`,
+  confira se `HOSTNAME` está definido com o nome do nó e se os mounts de logs
+  existem no nó; para diagnosticar alertas, consulte `kubectl -n observability
+  logs deployment/alertmanager` e o Mailpit.
 
 ## 9. Capacidade inicial sugerida
 

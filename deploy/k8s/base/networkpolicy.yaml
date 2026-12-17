@@ -17,6 +17,9 @@ spec:
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: ingress-nginx
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: observability
       ports:
         - protocol: TCP
           port: 8000
@@ -44,6 +47,14 @@ spec:
       ports:
         - protocol: TCP
           port: 4318
+    # Local/cluster SMTP relay (Mailpit) in the mail namespace.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: mail
+      ports:
+        - protocol: TCP
+          port: 1025
     # Sentry, payment providers and SMTP. Restrict to provider CIDRs when known.
     - to:
         - ipBlock:

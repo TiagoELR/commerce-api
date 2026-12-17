@@ -4,7 +4,7 @@ A API expõe três sinais independentes:
 
 | Sinal | Implementação | Onde |
 |---|---|---|
-| Logs | structlog JSON com `request_id`, `trace_id` e `span_id` | stdout |
+| Logs | structlog JSON (`staging`/`production`) com `request_id`, `trace_id` e `span_id` | stdout |
 | Métricas | Prometheus (HTTP + negócio + pool de DB) | `/metrics` |
 | Traces | OpenTelemetry (FastAPI, SQLAlchemy, Redis, httpx) | OTLP/HTTP |
 | Erros | Sentry (sem PII, sem corpos de request) | DSN externo |
@@ -31,7 +31,9 @@ SENTRY_TRACES_SAMPLE_RATE=0.0
   aceito.
 - O SDK do Sentry usa `data_collection` para não coletar usuário nem corpos HTTP.
 - Logs ganham `trace_id`/`span_id` automaticamente quando há span ativo, o que
-  permite pular do Grafana/Loki para o trace no backend OTLP.
+  permite pular do Grafana/Loki para o trace no backend OTLP. Em `staging` e
+  `production` o renderer é JSON (consumido pelo Promtail/Loki); `local` e
+  `test` usam console para leitura humana.
 
 ## Métricas
 
@@ -95,6 +97,55 @@ A NetworkPolicy do overlay de produção libera egress para o namespace
 `observability` na porta `4318`, além de `443` (Sentry/provedores) e `587`
 (SMTP). Restrinja os CIDRs quando conhecidos.
 
+## Stack completa no cluster local
+
+`deploy/k8s/platform` sobe uma stack de observabilidade completa em workloads
+separados no namespace `observability` (bootstrap em
+[DEPLOYMENT.md](DEPLOYMENT.md#10-cluster-local-completo-docker-desktop-kubernetes)):
+
+| Componente | Imagem | Papel |
+|---|---|---|
+| Prometheus | `prom/prometheus:v2.55.1` | scrape dos pods `commerce-api`/`commerce-worker`, `kube-state-metrics` e de si próprio; carrega regras nativas |
+| Alertmanager | `quay.io/prometheus/alertmanager:v0.28.1` | agrupa alertas e envia e-mail ao Mailpit |
+| Grafana | `grafana/grafana:11.5.2` | datasources Prometheus/Tempo/Loki e dashboard `Commerce API` |
+| kube-state-metrics | `registry.k8s.io/kube-state-metrics/kube-state-metrics:v2.15.0` | métricas de objetos Kubernetes (Jobs, pods, HPA etc.) |
+| OTel Collector | `otel/opentelemetry-collector-contrib:0.123.0` | recebe OTLP HTTP `4318`/gRPC `4317` da API e exporta traces para o Tempo |
+| Tempo | `grafana/tempo:2.7.2` | backend de traces OTLP com armazenamento local (retenção curta) |
+| Loki | `grafana/loki:3.4.2` | backend de logs em filesystem local |
+| Promtail | `grafana/promtail:3.4.2` | DaemonSet que coleta os logs dos pods e envia ao Loki |
+| Mailpit | `axllent/mailpit:v1.21.7` | SMTP local (`mail:1025`) e UI/API (`8025`) para e-mails do worker e do Alertmanager |
+
+Detalhes de fiação:
+
+- **Métricas**: `prometheus-config` usa Kubernetes pod SD no namespace
+  `commerce` filtrando por label `app.kubernetes.io/name` e porta `8000`/`9100`;
+  os jobs aparecem como `commerce-api` (uma série por réplica) e
+  `commerce-worker`. As regras vêm do ConfigMap gerado por
+  `deploy/observability/kustomization.yaml` a partir de
+  `prometheus-rules-local.yaml` (derivado do `PrometheusRule`).
+- **Alertas**: `alertmanager-config` aponta `smtp_smarthost` para
+  `mailpit.mail.svc.cluster.local:1025` (`smtp_require_tls: false`) e envia
+  para `ops@commerce.local` com `group_wait: 10s`.
+- **Traces**: a API exporta OTLP/HTTP para
+  `http://otel-collector.observability.svc.cluster.local:4318` com amostragem
+  `1.0` no overlay local; o collector faz batch e envia OTLP/gRPC ao Tempo.
+- **Logs**: o Promtail usa `HOSTNAME` vindo de `spec.nodeName` (o Promtail 3
+  filtra pods do nó por essa variável), monta `/var/log/pods` e
+  `/var/lib/docker/containers` e aplica `docker: {}` + `json` para extrair
+  `level` (e `trace_id`) dos logs JSON. Em nós containerd/CRI troque o stage
+  `docker` por `cri`. A label `level` fica disponível nas consultas Loki.
+- **Grafana**: provisioning cria Prometheus como datasource padrão, Tempo com
+  `tracesToLogsV2` para Loki e Loki com `derivedFields` que extrai `trace_id`
+  do JSON (regex tolera espaço após `:`) e linka para o trace no Tempo.
+- **Rede**: as NetworkPolicies da API/worker permitem scrape pelo namespace
+  `observability` nas portas `8000`/`9100` e egress SMTP para o namespace
+  `mail` na porta `1025`.
+- **Persistência**: a stack local usa `emptyDir` para Prometheus, Tempo, Loki
+  e Grafana (dados efêmeros entre restarts de pod); em produção use volumes
+  persistentes ou backends gerenciados. No Tempo local o compactor fica
+  desabilitado (evita disputa de flush/compaction no Docker Desktop; os blocos
+  ficam retidos enquanto o pod existir) e o Loki usa retenção de 72 h.
+
 ## Alertas e dashboard
 
 - `deploy/observability/prometheus-rules.yaml`: `PrometheusRule` com alertas de
@@ -123,3 +174,38 @@ curl -fsS localhost:8000/metrics | grep commerce_
 # logs devem conter trace_id quando o tracing está ativo
 kubectl -n commerce logs deploy/commerce-api | grep trace_id | head
 ```
+
+Com `make cluster-up` + `make cluster-forward`, a validação ponta a ponta é:
+
+```bash
+# Prometheus: todos os targets up e regras carregadas
+curl -fsS localhost:9090/api/v1/targets | jq -r '.data.activeTargets[] | [.labels.job, .health] | @tsv'
+curl -fsS localhost:9090/api/v1/rules | jq -r '.data.groups[] | [.name, (.rules | length)] | @tsv'
+
+# Grafana: health, datasources e dashboard
+curl -fsS localhost:3000/api/health
+curl -fsS -u admin:admin localhost:3000/api/datasources | jq -r '.[].name'
+
+# Tempo: traces da API e busca por trace_id
+curl -fsS 'localhost:3200/api/search?tags=service.name%3Dcommerce-api&limit=5'
+
+# Loki: labels e logs da API (JSON com level/trace_id)
+curl -fsS 'localhost:3100/loki/api/v1/labels'
+curl -fsS --get localhost:3100/loki/api/v1/query_range \
+  --data-urlencode 'query={namespace="commerce",app="commerce-api"}' \
+  --data-urlencode 'limit=5' --data-urlencode 'direction=backward'
+
+# Worker -> Mailpit: cadastro gera e-mail de verificação
+curl -fsS localhost:8025/api/v1/messages | jq '.total, .messages[0].Subject'
+
+# Alertmanager -> Mailpit: envie um alerta de teste e aguarde ~15s
+curl -fsS -X POST localhost:9093/api/v2/alerts -H 'Content-Type: application/json' \
+  -d '[{"labels":{"alertname":"MailpitTest","namespace":"commerce","severity":"warning"}}]'
+curl -fsS localhost:8025/api/v1/messages | jq -r '.messages[].Subject' | head
+```
+
+Fluxo de correlação validado no cluster local: requisição autenticada/pública
+gera span `POST/GET` no Tempo com spans de SQLAlchemy/Redis; o log JSON
+correspondente no Loki contém o mesmo `trace_id`, e o link do Grafana abre o
+trace no Tempo. O worker registra `commerce_outbox_messages_total{result="sent"}`
+e o e-mail chega ao Mailpit; o Alertmanager também entrega e-mails ao Mailpit.

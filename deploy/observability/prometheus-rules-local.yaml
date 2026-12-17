@@ -1,0 +1,131 @@
+# Native Prometheus rules derived from prometheus-rules.yaml for the
+# local platform stack (loaded directly by Prometheus).
+groups:
+- name: commerce-api.availability
+  rules:
+  - alert: CommerceApiDown
+    expr: up{job="commerce-api"} == 0
+    for: 2m
+    labels:
+      severity: critical
+    annotations:
+      summary: commerce-api instance is down
+      description: Prometheus cannot scrape {{ $labels.instance }}.
+  - alert: CommerceApiHigh5xxRate
+    expr: 'sum(rate(http_requests_total{job="commerce-api",status=~"5.."}[5m]))
+
+      /
+
+      clamp_min(sum(rate(http_requests_total{job="commerce-api"}[5m])), 0.001)
+
+      > 0.01
+
+      '
+    for: 5m
+    labels:
+      severity: critical
+    annotations:
+      summary: 5xx rate above 1%
+      description: Error ratio is {{ $value | humanizePercentage }} over 5m.
+  - alert: CommerceApiLatencyP95High
+    expr: "histogram_quantile(\n  0.95,\n  sum by (le) (\n    rate(http_request_duration_seconds_bucket{job=\"\
+      commerce-api\"}[5m])\n  )\n) > 1\n"
+    for: 10m
+    labels:
+      severity: warning
+    annotations:
+      summary: p95 latency above 1s
+      description: p95 is {{ $value | humanizeDuration }} over 5m.
+- name: commerce-api.dependencies
+  rules:
+  - alert: CommerceApiDBPoolSaturated
+    expr: 'sum(commerce_db_pool_connections{job="commerce-api",state="checked_out"})
+
+      /
+
+      clamp_min(sum(commerce_db_pool_connections{job="commerce-api",state="size"}),
+      1)
+
+      > 0.8
+
+      '
+    for: 10m
+    labels:
+      severity: critical
+    annotations:
+      summary: Database pool above 80% utilization
+      description: Checked-out connections are {{ $value | humanizePercentage }} of
+        pool size.
+  - alert: CommerceApiDBPoolOverflow
+    expr: sum(commerce_db_pool_connections{job="commerce-api",state="overflow"}) >
+      0
+    for: 10m
+    labels:
+      severity: warning
+    annotations:
+      summary: Database pool is overflowing
+      description: Overflow connections are in use; consider raising DB_POOL_SIZE
+        or max_connections.
+- name: commerce-api.business
+  rules:
+  - alert: CommerceApiCheckoutFailureRate
+    expr: 'sum(rate(commerce_checkout_attempts_total{job="commerce-api",result!="success"}[10m]))
+
+      /
+
+      clamp_min(sum(rate(commerce_checkout_attempts_total{job="commerce-api"}[10m])),
+      0.001)
+
+      > 0.2
+
+      '
+    for: 10m
+    labels:
+      severity: warning
+    annotations:
+      summary: More than 20% of checkouts are failing
+      description: Failure ratio is {{ $value | humanizePercentage }} over 10m.
+  - alert: CommerceApiWebhookFailures
+    expr: "sum by (provider, result) (\n  rate(commerce_payment_webhooks_total{\n\
+      \    job=\"commerce-api\",\n    result=~\"invalid_signature|invalid_webhook_payload|unsupported_payment_provider|payment_provider_error\"\
+      \n  }[5m])\n) > 0\n"
+    for: 5m
+    labels:
+      severity: critical
+    annotations:
+      summary: Payment webhooks are being rejected
+      description: Provider={{ $labels.provider }} result={{ $labels.result }}.
+  - alert: CommerceApiOutboxDeadLetters
+    expr: "increase(commerce_outbox_messages_total{\n  job=~\"commerce-api|commerce-worker\"\
+      ,\n  result=\"failed\"\n}[15m]) > 0\n"
+    for: 5m
+    labels:
+      severity: warning
+    annotations:
+      summary: Outbox messages exhausted retries
+      description: Topic={{ $labels.topic }}. Inspect commerce-worker logs and outbox_messages.
+  - alert: CommerceApiMigrationFailed
+    expr: 'kube_job_status_failed{job="kube-state-metrics", job_name=~"commerce-api-migrate.*"}
+      > 0
+
+      '
+    labels:
+      severity: critical
+    annotations:
+      summary: Database migration job failed
+      description: Job={{ $labels.job_name }} failed. Roll back the release and inspect
+        migration logs.
+  - alert: CommerceApiNoPaidOrders
+    expr: 'increase(commerce_orders_paid_total{job="commerce-api"}[1h]) == 0
+
+      and
+
+      increase(commerce_orders_created_total{job="commerce-api"}[1h]) > 0
+
+      '
+    for: 15m
+    labels:
+      severity: warning
+    annotations:
+      summary: Orders created but none paid in the last hour
+      description: Check the payment provider, webhook endpoint and signature secret.

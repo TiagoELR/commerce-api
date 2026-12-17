@@ -6,9 +6,18 @@ data:
   ENVIRONMENT: "staging"
   LOG_LEVEL: "INFO"
   DOCS_ENABLED: "true"
-  EMAIL_BACKEND: "console"
+  EMAIL_BACKEND: "smtp"
+  SMTP_HOST: "mailpit.mail.svc.cluster.local"
+  SMTP_PORT: "1025"
+  SMTP_STARTTLS: "false"
   EMAIL_FROM: "no-reply@commerce.local"
   FRONTEND_URL: "http://localhost:3000"
-  CORS_ORIGINS: '["http://localhost:3000"]'
-  ALLOWED_HOSTS: '["localhost","127.0.0.1"]'
+  CORS_ORIGINS: '["http://localhost:3000","http://api.localhost:8080"]'
+  # Prometheus scrapes pods by IP; NetworkPolicy restricts ingress to
+  # ingress-nginx and observability, so "*" is accepted only in this local overlay.
+  ALLOWED_HOSTS: '["localhost","127.0.0.1","api.localhost","*"]'
   FORWARDED_ALLOW_IPS: "*"
+  OTEL_ENABLED: "true"
+  OTEL_SERVICE_NAME: "commerce-api"
+  OTEL_EXPORTER_OTLP_ENDPOINT: "http://otel-collector.observability.svc.cluster.local:4318"
+  OTEL_TRACES_SAMPLE_RATIO: "1.0"

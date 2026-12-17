@@ -4,7 +4,7 @@ KUSTOMIZE ?= kustomize
 KUBECONFORM ?= kubeconform
 K8S_VERSION ?= 1.34.0
 
-.PHONY: help install run worker cleanup test cov lint fmt type migrate revision up down logs admin lock audit k8s-forward k8s-deploy k8s-status k8s-validate backup-bootstrap backup-full backup-diff backup-check backup-info restore-drill load-seed load-login load-checkout-hot load-checkout-race load-webhooks load-all
+.PHONY: help install run worker cleanup test cov lint fmt type migrate revision up down logs admin lock audit k8s-forward k8s-deploy k8s-status k8s-validate cluster-up cluster-status cluster-forward backup-bootstrap backup-full backup-diff backup-check backup-info restore-drill load-seed load-login load-checkout-hot load-checkout-race load-webhooks load-all
 
 help:
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "%-20s %s\n", $$1, $$2}'
@@ -67,6 +67,15 @@ k8s-deploy: ## Build image and deploy local Kubernetes overlay
 	kubectl -n commerce rollout status deployment/commerce-api --timeout=180s
 	kubectl -n commerce rollout status deployment/commerce-worker --timeout=180s
 
+cluster-up: ## Bootstrap complete local cluster (platform + app + observability)
+	./scripts/local-cluster.sh up
+
+cluster-status: ## Show all local cluster platform and app resources
+	./scripts/local-cluster.sh status
+
+cluster-forward: ## Forward ingress, Grafana, Prometheus, Alertmanager, Mailpit, Tempo, Loki
+	./scripts/local-cluster.sh forward
+
 k8s-forward: ## Expose local Kubernetes API on :8000 and :8080
 	kubectl -n commerce port-forward svc/commerce-api 8000:80 8080:80
 
@@ -75,7 +84,8 @@ k8s-status: ## Show local Kubernetes resources
 
 k8s-validate: ## Validate Kubernetes manifests (kustomize + kubeconform)
 	for dir in deploy/k8s/overlays/local deploy/k8s/overlays/production \
-		deploy/k8s/backup/overlays/local deploy/k8s/backup/overlays/production; do \
+		deploy/k8s/backup/overlays/local deploy/k8s/backup/overlays/production \
+		deploy/k8s/platform; do \
 		$(KUSTOMIZE) build "$$dir" | $(KUBECONFORM) -strict -summary -kubernetes-version $(K8S_VERSION) -; \
 	done
 	$(KUSTOMIZE) build deploy/gitops | $(KUBECONFORM) -strict -summary -ignore-missing-schemas -

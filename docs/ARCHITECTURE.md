@@ -3,10 +3,17 @@
 ## Visão geral
 
 ```
-Cliente → Ingress → FastAPI (N pods)
-                      ├── PostgreSQL (fonte da verdade)
-                      ├── Redis (rate limit + denylist de access tokens)
-                      └── Provedor de pagamento (webhooks assinados)
+Cliente → Ingress (ingress-nginx) → FastAPI (N pods)
+                                      ├── PostgreSQL (fonte da verdade)
+                                      ├── Redis (rate limit + denylist de access tokens)
+                                      ├── Provedor de pagamento (webhooks assinados)
+                                      └── SMTP (Mailpit no cluster local)
+Worker → PostgreSQL (outbox) → SMTP
+Observabilidade: Prometheus (scrape API/worker/KSM)
+                 OTel Collector ← OTLP API → Tempo
+                 Promtail → Loki
+                 Grafana (Prometheus + Tempo + Loki)
+                 Alertmanager → SMTP
 ```
 
 A aplicação é **stateless**: sessões vivem em tokens; o refresh token é
@@ -125,11 +132,22 @@ worker: claim (FOR UPDATE SKIP LOCKED) → entrega → sent
 
 ## Observabilidade
 
-- Logs JSON com `request_id` propagado (header `X-Request-ID`).
+- Logs JSON em `staging`/`production` com `request_id` propagado (header
+  `X-Request-ID`), `trace_id` e `span_id`; `local`/`test` usam console.
 - `/metrics` Prometheus (latência, throughput, status) — bloqueado no ingress.
 - `/health/live` (processo) e `/health/ready` (Postgres obrigatório; Redis
   reportado como degradado sem derrubar o pod).
+- Traces OpenTelemetry (FastAPI, SQLAlchemy, Redis, httpx) exportados via OTLP
+  para o OTel Collector e Tempo; e-mails do outbox e alertas operacionais
+  chegam ao SMTP (Mailpit no ambiente local).
 - Erros padronizados com `code` estável para dashboards e alertas.
+- No cluster local completo (`deploy/k8s/platform`), cada componente roda em
+  workload separado nos namespaces `ingress-nginx`, `kube-system`,
+  `observability` e `mail`; a aplicação em `commerce` usa 2 réplicas de API,
+  HPA `2–4`, PDB, Ingress TLS self-signed, NetworkPolicies e Postgres com PVC +
+  pgBackRest. O overlay local mantém `ENVIRONMENT=staging` (Swagger habilitado
+  e logs JSON) e `OTEL_TRACES_SAMPLE_RATIO=1.0`. Detalhes em
+  [DEPLOYMENT.md](DEPLOYMENT.md) e [OBSERVABILITY.md](OBSERVABILITY.md).
 
 ## Escala e resiliência
 

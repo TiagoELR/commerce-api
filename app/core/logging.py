@@ -20,7 +20,9 @@ def configure_logging() -> None:
         structlog.processors.format_exc_info,
     ]
     renderer: structlog.types.Processor
-    if settings.is_production:
+    if settings.environment in {"production", "staging"}:
+        # Structured JSON logs are consumed by Promtail/Loki and carry
+        # trace_id/span_id for log-to-trace correlation.
         renderer = structlog.processors.JSONRenderer()
     else:
         renderer = structlog.dev.ConsoleRenderer(colors=sys.stderr.isatty())

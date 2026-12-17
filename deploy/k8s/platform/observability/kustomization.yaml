@@ -1,0 +1,20 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: observability
+resources:
+  - ../../../observability
+  - rbac.yaml
+  - prometheus.yaml
+  - prometheus-config.yaml
+  - alertmanager.yaml
+  - alertmanager-config.yaml
+  - grafana.yaml
+  - grafana-provisioning.yaml
+  - kube-state-metrics.yaml
+  - otel-collector.yaml
+  - tempo.yaml
+  - tempo-config.yaml
+  - loki.yaml
+  - loki-config.yaml
+  - promtail.yaml
+  - promtail-config.yaml

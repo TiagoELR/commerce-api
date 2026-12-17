@@ -15,10 +15,11 @@ plugáveis e webhooks idempotentes.
 | Cache/rate limit | Redis 7 |
 | Auth | Argon2id, JWT HS256, refresh tokens opacos com hash SHA-256 |
 | Observabilidade | structlog (JSON + trace_id), Prometheus (HTTP/negócio/pool), OpenTelemetry (OTLP), Sentry |
+| Stack local completa | ingress-nginx, metrics-server, Prometheus, Alertmanager, Grafana, kube-state-metrics, OTel Collector, Tempo, Loki, Promtail, Mailpit |
 | Assincronia | Outbox transacional + worker com retry/backoff + CronJob de retenção |
 | Testes | pytest + pytest-asyncio + httpx + fakeredis |
 | Carga | k6 (Apache-2.0) via binário local ou imagem oficial Docker |
-| Deploy | Docker multi-stage, Kubernetes (Kustomize), GitHub Actions |
+| Deploy | Docker multi-stage, Kubernetes (Kustomize + plataforma local), GitHub Actions |
 
 ## Estrutura
 
@@ -37,11 +38,13 @@ app/
 migrations/     migrações Alembic
 tests/          testes de integração e unitários
 deploy/k8s/     manifests base + overlays (API, worker, Postgres local)
+deploy/k8s/platform/ plataforma local completa (ingress-nginx, metrics-server,
+                    observability, Mailpit) em workloads separados
 deploy/k8s/backup/ pgBackRest (config, CronJobs, overlay POSIX local e S3)
 deploy/gitops/  AppProject + Application do Argo CD
 deploy/observability/ regras de alerta Prometheus + dashboard Grafana
 deploy/postgres/ imagem local postgres:16 + pgBackRest
-scripts/        seed de carga e drill de restore do backup
+scripts/        bootstrap do cluster local, seed de carga e drill de restore
 load/           cenários k6 e wrapper Docker (lib, login, checkout, webhooks)
 docs/           arquitetura, segurança, observabilidade, backup, GitOps, carga e implantação
 ```
@@ -101,7 +104,7 @@ make test        # ou: uv run pytest -q
 make cov         # cobertura com gate de 70%
 ```
 
-Cobertura atual (125 testes, ~97% de cobertura de branches): fluxo de
+Cobertura atual (139 testes, ~97% de cobertura de branches): fluxo de
 cadastro/verificação/reenvio/login, rotação e reuso de refresh, logout com
 denylist, reset de senha, perfil, RBAC, CRUD de catálogo/cupons, endereços,
 carrinho, checkout com cupom, baixa/restauração de estoque, webhook assinado,
@@ -194,19 +197,37 @@ A limpeza diária (`python -m app.cli cleanup`) remove tokens expirados,
 idempotency keys antigas, outbox já entregue/morto e abandona/esvazia carrinhos
 parados, conforme `CLEANUP_*_DAYS`.
 
-## Kubernetes, backup e GitOps
+## Kubernetes, cluster local completo, backup e GitOps
 
-O overlay local (`deploy/k8s/overlays/local`) usa PostgreSQL em StatefulSet
-com PVC e **pgBackRest** (WAL contínuo + full semanal + diff diário + check
-diário), além de API, worker, Redis e CronJob de limpeza.
+O cluster local em **Docker Desktop Kubernetes** sobe a plataforma completa
+com todos os componentes em workloads separados: `ingress-nginx` (NodePort
+`30080`/`30443`, TLS self-signed para `api.localhost`), `metrics-server`,
+`prometheus`, `alertmanager`, `grafana`, `kube-state-metrics`,
+`otel-collector`, `tempo`, `loki`, `promtail` e `mailpit`, além da aplicação
+em `commerce` com 2 réplicas de API, worker, Postgres StatefulSet + PVC +
+pgBackRest, Redis, HPA `2–4`, PDB, NetworkPolicies e Ingress. Os manifests da
+plataforma ficam em `deploy/k8s/platform/` e o overlay da aplicação em
+`deploy/k8s/overlays/local/`.
 
 ```bash
-make k8s-deploy        # build da API + apply do overlay local
-make k8s-validate      # kustomize v5.8.3 + kubeconform v0.8.0 (offline)
+make cluster-up        # bootstrap idempotente: build + plataforma + app + segredos/TLS
+make cluster-status    # nodes, pods, services, HPA, PDB, NetworkPolicies e PVCs
+make cluster-forward   # ingress 8080/8443, Grafana 3000, Prometheus 9090,
+                       # Alertmanager 9093, Mailpit 8025, Tempo 3200, Loki 3100
+
+make k8s-deploy        # build da API + apply do overlay commerce
+make k8s-validate      # kustomize v5.8.3 + kubeconform v0.8.0 (offline, inclui platform)
 make backup-info       # stanza, backups e WAL arquivado
 make backup-full       # backup completo sob demanda
 make restore-drill     # restaura em PVC/pod temporário, valida e limpa
 ```
+
+Fluxos validados no cluster local: HTTPS `api.localhost` via Ingress com
+`/metrics` bloqueado (403), Prometheus scrapeando API/worker/KSM com regras
+carregadas, traces da API no Tempo via OTel Collector, logs JSON no Loki via
+Promtail, e-mails do worker e alertas do Alertmanager capturados no Mailpit,
+e Grafana consultando Prometheus/Tempo/Loki. Detalhes e endpoints em
+[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) e [docs/OBSERVABILITY.md](docs/OBSERVABILITY.md).
 
 Em produção auto-gerenciada, o overlay `deploy/k8s/backup/overlays/production`
 troca o repositório POSIX por S3-compatível (AWS S3, Ceph, SeaweedFS) com
