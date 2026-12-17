@@ -89,16 +89,40 @@ spec:
 
         - alert: CommerceApiWebhookFailures
           expr: |
-            sum(rate(commerce_payment_webhooks_total{
-              job="commerce-api",
-              result=~"invalid_signature|invalid_webhook_payload|unsupported_payment_provider"
-            }[5m])) > 0
+            sum by (provider, result) (
+              rate(commerce_payment_webhooks_total{
+                job="commerce-api",
+                result=~"invalid_signature|invalid_webhook_payload|unsupported_payment_provider"
+              }[5m])
+            ) > 0
           for: 5m
           labels:
             severity: critical
           annotations:
             summary: "Payment webhooks are being rejected"
             description: "Provider={{ $labels.provider }} result={{ $labels.result }}."
+
+        - alert: CommerceApiOutboxDeadLetters
+          expr: |
+            increase(commerce_outbox_messages_total{
+              job=~"commerce-api|commerce-worker",
+              result="failed"
+            }[15m]) > 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Outbox messages exhausted retries"
+            description: "Topic={{ $labels.topic }}. Inspect commerce-worker logs and outbox_messages."
+
+        - alert: CommerceApiMigrationFailed
+          expr: |
+            kube_job_status_failed{job="kube-state-metrics", job_name=~"commerce-api-migrate.*"} > 0
+          labels:
+            severity: critical
+          annotations:
+            summary: "Database migration job failed"
+            description: "Job={{ $labels.job_name }} failed. Roll back the release and inspect migration logs."
 
         - alert: CommerceApiNoPaidOrders
           expr: |

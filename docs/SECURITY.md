@@ -66,7 +66,8 @@
 ## Segredos e configuração
 
 - `SECRET_KEY` mínimo de 32 caracteres; a aplicação recusa iniciar em produção
-  com valor padrão, debug ligado, hosts wildcard ou CORS vazio.
+  com valor padrão, debug ligado, hosts wildcard, CORS vazio, `EMAIL_BACKEND`
+  diferente de `smtp` ou `SMTP_HOST` vazio.
 - Segredos vêm de variáveis de ambiente/Secret Manager, nunca do repositório.
 - `.env` está no `.gitignore`; `secret.example.yaml` é apenas template.
 - Imagem roda como UID 1001, root filesystem read-only, sem capabilities.
@@ -89,6 +90,12 @@
 - Backup criptografado e acesso auditado.
 
 ## Checklist antes do go-live
+
+Os itens abaixo exigem validação no ambiente real (staging/produção). O que pode
+ser verificado localmente já está coberto pelos testes automatizados: validação
+de configuração de produção, docs desabilitados e HSTS em produção, uso de
+`EMAIL_BACKEND=smtp` com `SMTP_HOST` obrigatório, bloqueio de `/metrics` no
+Ingress, geração de links de e-mail e protocolo SMTP (starttls/login).
 
 - [ ] `SECRET_KEY`, webhook secret e credenciais rotacionados e fora do Git
 - [ ] TLS terminando no ingress e HSTS ativo

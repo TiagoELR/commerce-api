@@ -48,8 +48,12 @@ Além das métricas HTTP padrão do `prometheus-fastapi-instrumentator`
 | `commerce_checkout_attempts_total` | Counter | `result` = `success` ou código de erro em minúsculas |
 | `commerce_payment_webhooks_total` | Counter | `provider`, `result` |
 | `commerce_auth_requests_total` | Counter | `action` (`register`, `login`, `refresh`), `result` |
+| `commerce_outbox_messages_total` | Counter | `topic`, `result` (`sent`, `retry`, `failed`) |
 
 Evite adicionar labels de alta cardinalidade (IDs, e-mails, números de pedido).
+As métricas do worker (`commerce_outbox_messages_total`) são expostas em
+`:9100/metrics`; para o job `commerce-worker` no Prometheus, crie um scrape
+separado ou use as anotações dos pods.
 
 ## Coleta no Kubernetes
 
@@ -95,7 +99,9 @@ A NetworkPolicy do overlay de produção libera egress para o namespace
 
 - `deploy/observability/prometheus-rules.yaml`: `PrometheusRule` com alertas de
   indisponibilidade, 5xx, p95, saturação do pool, falha de checkout, webhooks
-  rejeitados e “pedidos criados sem nenhum pago”.
+  rejeitados, outbox em dead-letter, falha do Job de migração
+  (`kube-state-metrics`) e “pedidos criados sem nenhum pago”. O alerta de
+  migração exige `kube-state-metrics` no cluster e o label `job` correspondente.
 - `deploy/observability/grafana-dashboard.json`: dashboard com taxa por status,
   erro 5xx, latência, checkout, pedidos, pool e webhooks. Importe no Grafana e
   selecione a datasource Prometheus.

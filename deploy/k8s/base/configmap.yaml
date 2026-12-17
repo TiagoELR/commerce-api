@@ -15,6 +15,9 @@ data:
   PAYMENT_PROVIDER: "fake"
   CURRENCY: "BRL"
   EMAIL_BACKEND: "smtp"
+  SMTP_HOST: "smtp.example.com"
+  SMTP_PORT: "587"
+  SMTP_STARTTLS: "true"
   EMAIL_FROM: "no-reply@example.com"
   FRONTEND_URL: "https://www.example.com"
   # outbox: API only enqueues; commerce-worker delivers with retry/backoff.

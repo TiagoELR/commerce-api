@@ -61,7 +61,7 @@ addopts = "-ra --strict-markers"
 [tool.coverage.run]
 source = ["app"]
 branch = true
-concurrency = ["greenlet"]
+concurrency = ["greenlet", "thread"]
 omit = ["app/static/*"]
 
 [tool.coverage.report]

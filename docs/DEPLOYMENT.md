@@ -22,6 +22,8 @@ kubectl -n commerce create secret generic commerce-api-secrets \
   --from-literal=PAYMENT_WEBHOOK_SECRET="$(openssl rand -hex 32)" \
   --from-literal=SMTP_USER="..." \
   --from-literal=SMTP_PASSWORD="..."
+# SMTP_HOST fica no ConfigMap base (ajuste para o provedor real);
+# em produção EMAIL_BACKEND deve ser smtp, senão a API recusa iniciar.
 
 # 1.2 Ajuste configmap/ingress/hosts do overlay
 $EDITOR deploy/k8s/base/configmap.yaml
@@ -130,10 +132,14 @@ Alertas recomendados (implementados em
 - pool de DB > 80% ou overflow em uso;
 - taxa de falha de checkout > 20%;
 - webhooks assinados inválidos/rejeitados;
+- outbox com mensagens em dead-letter (`result="failed"`);
 - pedidos criados sem nenhum pago em 1 h;
 - pods indisponíveis/readiness falhando;
-- Redis indisponível > 5 min (rate limit degradado);
-- Job de migração falhando.
+- Job de migração falhando (`kube_job_status_failed` via kube-state-metrics).
+
+Redis indisponível degrada rate limit/denylist de forma controlada (fail-open);
+monitore o Redis com o exporter do seu provedor e alerte quando o readiness
+`GET /health/ready` retornar 503.
 
 Tracing (OTLP), Sentry, métricas de negócio e correlação de logs estão
 detalhados em [`OBSERVABILITY.md`](OBSERVABILITY.md).

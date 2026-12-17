@@ -7,7 +7,7 @@ import hmac
 import json
 import uuid
 
-from httpx import AsyncClient
+from httpx import AsyncClient, Response
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -34,7 +34,7 @@ def _signed(event: dict) -> tuple[bytes, str]:
 
 async def _post_webhook(
     client: AsyncClient, event: dict, *, provider: str = "fake", signature: str | None = None
-) -> object:
+) -> Response:
     payload, computed = _signed(event)
     return await client.post(
         f"{API}/webhooks/payments/{provider}",

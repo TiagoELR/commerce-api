@@ -28,6 +28,7 @@ from app.version import __version__
 logger = structlog.get_logger(__name__)
 
 _instrumented = False
+_sentry_initialized = False
 
 
 def add_trace_context(
@@ -106,9 +107,11 @@ def _init_tracing(settings: Settings) -> None:
 
 def configure_observability(app: FastAPI) -> None:
     """Initialize Sentry and OpenTelemetry once per application process."""
-    global _instrumented
+    global _instrumented, _sentry_initialized
     settings = get_settings()
-    _init_sentry(settings)
+    if not _sentry_initialized:
+        _init_sentry(settings)
+        _sentry_initialized = True
     if not settings.otel_enabled:
         return
 

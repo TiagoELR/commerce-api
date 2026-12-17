@@ -107,6 +107,10 @@ class Settings(BaseSettings):
             raise ValueError("ALLOWED_HOSTS must be explicit in production")
         if not self.cors_origins:
             raise ValueError("CORS_ORIGINS must be explicit in production")
+        if self.email_backend != "smtp":
+            raise ValueError("EMAIL_BACKEND must be smtp in production")
+        if not self.smtp_host.strip():
+            raise ValueError("SMTP_HOST must be configured in production")
         return self
 
 

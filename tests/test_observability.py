@@ -1,0 +1,223 @@
+"""Observability bootstrap: OTLP helpers, Sentry, tracing guards and shutdown."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import FastAPI
+
+from app.core import observability
+from app.core.config import Settings
+
+
+def _settings(**overrides: object) -> Settings:
+    values: dict[str, object] = {"_env_file": None, "environment": "test"}
+    values.update(overrides)
+    return Settings(**values)  # type: ignore[arg-type]
+
+
+def test_otlp_endpoint_normalization() -> None:
+    assert (
+        observability._otlp_endpoint(
+            _settings(otel_exporter_otlp_endpoint="http://collector:4318/")
+        )
+        == "http://collector:4318/v1/traces"
+    )
+    assert (
+        observability._otlp_endpoint(
+            _settings(otel_exporter_otlp_endpoint="http://collector:4318/custom/v1/traces")
+        )
+        == "http://collector:4318/custom/v1/traces"
+    )
+
+
+def test_otlp_headers_parsing_skips_invalid_pairs() -> None:
+    headers = observability._otlp_headers(
+        " authorization = Bearer abc , x-api-key = k, invalid, =empty, foo=bar=baz "
+    )
+    assert headers == {
+        "authorization": "Bearer abc",
+        "x-api-key": "k",
+        "foo": "bar=baz",
+    }
+
+
+def test_init_sentry_skips_missing_or_blank_dsn(monkeypatch) -> None:
+    calls: list[dict[str, Any]] = []
+    monkeypatch.setattr(observability.sentry_sdk, "init", lambda **kw: calls.append(kw))
+
+    observability._init_sentry(_settings())
+    observability._init_sentry(_settings(sentry_dsn="   "))
+
+    assert calls == []
+
+
+def test_init_sentry_disables_pii_and_request_bodies(monkeypatch) -> None:
+    calls: list[dict[str, Any]] = []
+    monkeypatch.setattr(observability.sentry_sdk, "init", lambda **kw: calls.append(kw))
+    settings = _settings(
+        environment="production",
+        secret_key="p" * 40,
+        allowed_hosts=["api.example.com"],
+        cors_origins=["https://shop.example.com"],
+        email_backend="smtp",
+        smtp_host="smtp.example.com",
+        sentry_dsn="https://key@sentry.example.com/1",
+        sentry_traces_sample_rate=0.25,
+    )
+
+    observability._init_sentry(settings)
+
+    [call] = calls
+    assert call["dsn"] == "https://key@sentry.example.com/1"
+    assert call["environment"] == "production"
+    assert call["traces_sample_rate"] == 0.25
+    assert call["data_collection"] == {"user_info": False, "http_bodies": []}
+    assert call["max_request_body_size"] == "never"
+    assert call["release"].startswith("commerce-api@")
+
+
+def test_init_tracing_wires_exporter_and_provider(monkeypatch) -> None:
+    recorded: dict[str, Any] = {}
+
+    class FakeExporter:
+        def __init__(self, **kwargs: object) -> None:
+            recorded["exporter"] = kwargs
+
+    class FakeProcessor:
+        def __init__(self, exporter: object) -> None:
+            recorded["processor_exporter"] = exporter
+
+    class FakeProvider:
+        def __init__(self, **kwargs: object) -> None:
+            self.kwargs = kwargs
+            recorded["provider"] = self
+            self.processors: list[object] = []
+
+        def add_span_processor(self, processor: object) -> None:
+            self.processors.append(processor)
+            recorded["processors"] = self.processors
+
+    monkeypatch.setattr(observability, "TracerProvider", FakeProvider)
+    monkeypatch.setattr(observability, "BatchSpanProcessor", FakeProcessor)
+    monkeypatch.setattr(observability, "OTLPSpanExporter", FakeExporter)
+    monkeypatch.setattr(
+        observability.trace,
+        "set_tracer_provider",
+        lambda provider: recorded.update(provider=provider),
+    )
+
+    observability._init_tracing(
+        _settings(
+            otel_service_name="checkout-api",
+            otel_exporter_otlp_endpoint="http://collector:4318",
+            otel_exporter_otlp_headers="authorization=Bearer token",
+            otel_traces_sample_ratio=0.5,
+            otel_exporter_timeout_seconds=3.0,
+        )
+    )
+
+    assert recorded["exporter"] == {
+        "endpoint": "http://collector:4318/v1/traces",
+        "headers": {"authorization": "Bearer token"},
+        "timeout": 3.0,
+    }
+    assert len(recorded["processors"]) == 1
+    provider = recorded["provider"]
+    assert provider.kwargs["resource"].attributes["service.name"] == "checkout-api"
+    assert provider.kwargs["resource"].attributes["deployment.environment"] == "test"
+
+
+def test_configure_observability_initializes_sentry_once_without_otel(monkeypatch) -> None:
+    sentry_calls: list[Settings] = []
+    monkeypatch.setattr(observability, "_instrumented", False)
+    monkeypatch.setattr(observability, "_sentry_initialized", False)
+    monkeypatch.setattr(observability, "get_settings", lambda: _settings(otel_enabled=False))
+    monkeypatch.setattr(
+        observability, "_init_sentry", lambda settings: sentry_calls.append(settings)
+    )
+    monkeypatch.setattr(
+        observability,
+        "_init_tracing",
+        lambda _settings: (_ for _ in ()).throw(AssertionError("tracing should be skipped")),
+    )
+
+    app = FastAPI()
+    observability.configure_observability(app)
+    observability.configure_observability(app)
+
+    assert len(sentry_calls) == 1
+    assert observability._instrumented is False
+
+
+def test_configure_observability_instruments_once_when_enabled(monkeypatch) -> None:
+    calls: dict[str, Any] = {}
+    provider = object()
+    settings = _settings(otel_enabled=True)
+    monkeypatch.setattr(observability, "_instrumented", False)
+    monkeypatch.setattr(observability, "_sentry_initialized", True)
+    monkeypatch.setattr(observability, "get_settings", lambda: settings)
+    monkeypatch.setattr(
+        observability, "_init_tracing", lambda _settings: calls.setdefault("trace", True)
+    )
+    monkeypatch.setattr(observability.trace, "get_tracer_provider", lambda: provider)
+    monkeypatch.setattr(
+        observability.FastAPIInstrumentor,
+        "instrument_app",
+        lambda app, **kw: calls.update(fastapi=kw),
+    )
+
+    class FakeFactory:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            self.args = args
+            self.kwargs = kwargs
+
+        def instrument(self, **kwargs: object) -> None:
+            calls.setdefault("instrumentors", []).append(kwargs)
+
+    monkeypatch.setattr(observability, "SQLAlchemyInstrumentor", FakeFactory)
+    monkeypatch.setattr(observability, "RedisInstrumentor", FakeFactory)
+    monkeypatch.setattr(observability, "HTTPXClientInstrumentor", FakeFactory)
+
+    app = FastAPI()
+    observability.configure_observability(app)
+    observability.configure_observability(app)
+
+    assert calls["trace"] is True
+    assert calls["fastapi"]["tracer_provider"] is provider
+    assert calls["fastapi"]["excluded_urls"] == "health/live,health/ready,metrics"
+    assert len(calls["instrumentors"]) == 3
+    assert all(item["tracer_provider"] is provider for item in calls["instrumentors"])
+    assert observability._instrumented is True
+
+
+def test_shutdown_observability_flushes_provider_and_sentry(monkeypatch) -> None:
+    class FakeProvider:
+        def __init__(self) -> None:
+            self.shutdown_called = False
+
+        def shutdown(self) -> None:
+            self.shutdown_called = True
+
+    provider = FakeProvider()
+    flushed: list[float] = []
+    monkeypatch.setattr(observability, "TracerProvider", FakeProvider)
+    monkeypatch.setattr(observability.trace, "get_tracer_provider", lambda: provider)
+    monkeypatch.setattr(observability.sentry_sdk, "flush", lambda timeout: flushed.append(timeout))
+
+    observability.shutdown_observability()
+
+    assert provider.shutdown_called is True
+    assert flushed == [2.0]
+
+
+def test_shutdown_observability_skips_foreign_provider(monkeypatch) -> None:
+    provider = object()
+    flushed: list[float] = []
+    monkeypatch.setattr(observability, "TracerProvider", type("ExpectedProvider", (), {}))
+    monkeypatch.setattr(observability.trace, "get_tracer_provider", lambda: provider)
+    monkeypatch.setattr(observability.sentry_sdk, "flush", lambda timeout: flushed.append(timeout))
+
+    observability.shutdown_observability()
+
+    assert flushed == [2.0]

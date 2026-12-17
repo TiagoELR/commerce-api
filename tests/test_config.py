@@ -18,6 +18,8 @@ def _settings(**overrides: object) -> Settings:
         "allowed_hosts": ["api.example.com"],
         "cors_origins": ["https://shop.example.com"],
         "debug": False,
+        "email_backend": "smtp",
+        "smtp_host": "smtp.example.com",
     }
     values.update(overrides)
     return Settings(**values)  # type: ignore[arg-type]
@@ -42,6 +44,8 @@ def test_production_settings_accept_explicit_safe_values() -> None:
             "ALLOWED_HOSTS must be explicit in production",
         ),
         ({"cors_origins": []}, "CORS_ORIGINS must be explicit in production"),
+        ({"email_backend": "console"}, "EMAIL_BACKEND must be smtp in production"),
+        ({"smtp_host": "  "}, "SMTP_HOST must be configured in production"),
     ],
 )
 def test_production_settings_reject_unsafe_values(

@@ -46,7 +46,7 @@ async def send_email(to: str, subject: str, body: str) -> None:
 
 
 async def send_verification_email(to: str, token: str) -> None:
-    link = f"{get_settings().frontend_url}/verify-email?token={quote(token)}"
+    link = f"{get_settings().frontend_url}/verify-email?token={quote(token, safe='')}"
     await send_email(
         to,
         "Confirme seu e-mail",
@@ -55,7 +55,7 @@ async def send_verification_email(to: str, token: str) -> None:
 
 
 async def send_password_reset_email(to: str, token: str) -> None:
-    link = f"{get_settings().frontend_url}/reset-password?token={quote(token)}"
+    link = f"{get_settings().frontend_url}/reset-password?token={quote(token, safe='')}"
     await send_email(
         to,
         "Recuperação de senha",

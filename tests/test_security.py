@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 
 import fakeredis.aioredis
 import pytest
-from httpx import AsyncClient
+from httpx import ASGITransport, AsyncClient
 
 from app.core.errors import RateLimitError
 from app.core.rate_limit import RateLimiter
@@ -136,6 +136,47 @@ async def test_swagger_ui_uses_local_assets(client: AsyncClient) -> None:
 
     api = await client.get("/health/live")
     assert api.headers["content-security-policy"] == "default-src 'none'; frame-ancestors 'none'"
+    assert "strict-transport-security" not in api.headers
+
+
+async def test_production_app_hides_docs_and_enables_hsts(monkeypatch) -> None:
+    from app.core import middleware as middleware_module
+    from app.core import observability
+    from app.core.config import Settings
+    from app.main import create_app
+
+    settings = Settings(
+        _env_file=None,
+        environment="production",
+        secret_key="p" * 40,
+        allowed_hosts=["api.example.com"],
+        cors_origins=["https://shop.example.com"],
+        docs_enabled=True,
+        email_backend="smtp",
+        smtp_host="smtp.example.com",
+    )
+    monkeypatch.setattr("app.main.get_settings", lambda: settings)
+    monkeypatch.setattr(middleware_module, "get_settings", lambda: settings)
+    monkeypatch.setattr(observability, "get_settings", lambda: settings)
+    monkeypatch.setattr(observability, "_sentry_initialized", False)
+
+    production_app = create_app()
+    transport = ASGITransport(app=production_app)
+    async with AsyncClient(transport=transport, base_url="http://api.example.com") as prod:
+        live = await prod.get("/health/live")
+        assert live.status_code == 200
+        assert live.headers["strict-transport-security"] == (
+            "max-age=63072000; includeSubDomains; preload"
+        )
+        assert live.headers["x-content-type-options"] == "nosniff"
+        assert live.headers["cache-control"] == "no-store"
+
+        assert (await prod.get("/docs")).status_code == 404
+        assert (await prod.get("/openapi.json")).status_code == 404
+        assert (await prod.get("/")).json()["docs"] is None
+        # Metrics stay available to the internal Prometheus scrape; the ingress
+        # denies the public /metrics path.
+        assert (await prod.get("/metrics")).status_code == 200
 
 
 async def test_unknown_route_uses_problem_json(client: AsyncClient) -> None:
