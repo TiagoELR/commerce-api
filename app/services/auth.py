@@ -192,7 +192,7 @@ async def revoke_session(
         if ttl > 0:
             try:
                 await get_redis().set(f"{ACCESS_DENYLIST_PREFIX}{access_jti}", "1", ex=ttl)
-            except RedisError:  # pragma: no cover
+            except (RedisError, RuntimeError):  # pragma: no cover
                 logger.warning("access_denylist_unavailable")
 
 

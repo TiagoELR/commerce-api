@@ -60,6 +60,7 @@ class Settings(BaseSettings):
     # Provider-specific runtime options as JSON, e.g. '{"api_base":"https://..."}'.
     # Put real credentials in a Secret and keep them out of version control.
     payment_provider_options: dict[str, str] = {}
+    payment_provider_timeout_seconds: float = 10.0
     currency: str = "BRL"
 
     email_backend: Literal["console", "smtp"] = "console"
@@ -95,6 +96,8 @@ class Settings(BaseSettings):
             raise ValueError("OUTBOX_BATCH_SIZE and OUTBOX_MAX_ATTEMPTS must be positive")
         if self.outbox_poll_seconds <= 0:
             raise ValueError("OUTBOX_POLL_SECONDS must be positive")
+        if self.payment_provider_timeout_seconds <= 0:
+            raise ValueError("PAYMENT_PROVIDER_TIMEOUT_SECONDS must be positive")
         if self.environment != "production":
             return self
         if self.secret_key.get_secret_value() == DEFAULT_SECRET:

@@ -2,15 +2,20 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from decimal import Decimal
 
 import pytest
 from httpx import AsyncClient
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.errors import AppError, InvalidSignatureError, UnsupportedPaymentOperation
+from app.models.order import Order
 from app.payments.base import (
     PaymentCapabilities,
     PaymentEventData,
@@ -27,7 +32,16 @@ from app.payments.registry import (
     register_provider,
     unregister_provider,
 )
-from tests.helpers import API, auth_headers, register_and_login
+from app.services.orders import _create_payment
+from tests.helpers import (
+    API,
+    add_to_cart,
+    admin_tokens,
+    auth_headers,
+    create_product,
+    register_and_login,
+    shipping_address,
+)
 
 SECRET = "test-webhook-secret"
 
@@ -230,3 +244,177 @@ async def test_providers_endpoint_lists_capabilities(
 async def test_providers_endpoint_requires_auth(client: AsyncClient) -> None:
     response = await client.get(f"{API}/payments/providers")
     assert response.status_code == 401
+
+
+class _SlowProvider(_NoRefundProvider):
+    name = "slow"
+    calls = 0
+
+    async def create_payment(
+        self,
+        *,
+        order_number: str,
+        amount: Decimal,
+        currency: str,
+        customer_email: str,
+    ) -> PaymentIntent:
+        type(self).calls += 1
+        await asyncio.sleep(30)
+        return PaymentIntent(reference=order_number, client_secret="x", status="ok")
+
+
+class _FailingProvider(_NoRefundProvider):
+    name = "failing"
+    calls = 0
+
+    async def create_payment(
+        self,
+        *,
+        order_number: str,
+        amount: Decimal,
+        currency: str,
+        customer_email: str,
+    ) -> PaymentIntent:
+        type(self).calls += 1
+        await asyncio.sleep(0)
+        raise RuntimeError("gateway exploded")
+
+
+class _DecliningProvider(_NoRefundProvider):
+    name = "declining"
+
+    async def create_payment(
+        self,
+        *,
+        order_number: str,
+        amount: Decimal,
+        currency: str,
+        customer_email: str,
+    ) -> PaymentIntent:
+        await asyncio.sleep(0)
+        raise AppError("PAYMENT_DECLINED", "Payment declined", status_code=402)
+
+
+class _BrokenParserProvider(_NoRefundProvider):
+    name = "broken-webhook"
+
+    def parse_webhook(self, payload: bytes, headers: Mapping[str, str]) -> PaymentEventData:
+        raise ValueError("parser exploded")
+
+
+@contextmanager
+def _provider(
+    monkeypatch: pytest.MonkeyPatch,
+    provider_cls: type[_NoRefundProvider],
+    *,
+    timeout_seconds: float | None = None,
+) -> Iterator[type[_NoRefundProvider]]:
+    spec = ProviderSpec(
+        name=provider_cls.name,
+        factory=lambda _config: provider_cls(),
+        capabilities=provider_cls.capabilities,
+    )
+    register_provider(spec, override=True)
+    with monkeypatch.context() as patch:
+        settings = get_settings()
+        patch.setattr(settings, "payment_provider", provider_cls.name)
+        if timeout_seconds is not None:
+            patch.setattr(settings, "payment_provider_timeout_seconds", timeout_seconds)
+        try:
+            yield provider_cls
+        finally:
+            unregister_provider(provider_cls.name)
+
+
+async def _prepare_checkout(
+    client: AsyncClient, outbox: dict[str, str], db: AsyncSession, *, email: str
+) -> tuple[dict[str, str], dict[str, str]]:
+    admin = auth_headers(await admin_tokens(client, outbox, db))
+    product = await create_product(client, admin, stock=5, price="100.00")
+    customer = auth_headers(await register_and_login(client, outbox, email))
+    await add_to_cart(client, customer, product["id"], 2)
+    return customer, product
+
+
+async def test_checkout_timeout_returns_502_and_rolls_back(
+    client: AsyncClient, outbox: dict[str, str], db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    customer, product = await _prepare_checkout(client, outbox, db, email="timeout@example.com")
+    _SlowProvider.calls = 0
+    headers = {**customer, "Idempotency-Key": "timeout-checkout-1"}
+    body = {"shipping_address": shipping_address()}
+
+    with _provider(monkeypatch, _SlowProvider, timeout_seconds=0.01):
+        response = await client.post(f"{API}/orders", headers=headers, json=body)
+
+    assert response.status_code == 502
+    assert response.headers["content-type"].startswith("application/problem+json")
+    assert response.json()["code"] == "PAYMENT_PROVIDER_ERROR"
+    assert response.json()["detail"] == "Payment provider timed out"
+    assert _SlowProvider.calls == 1
+
+    # The transaction rolled back: stock, cart and idempotency claim are intact.
+    assert (await client.get(f"{API}/products/{product['slug']}")).json()["stock"] == 5
+    cart = await client.get(f"{API}/cart", headers=customer)
+    assert len(cart.json()["items"]) == 1
+    assert await db.scalar(select(func.count()).select_from(Order)) == 0
+
+    # Retrying with the same Idempotency-Key after the provider recovers works.
+    retry = await client.post(f"{API}/orders", headers=headers, json=body)
+    assert retry.status_code == 201, retry.text
+    assert retry.json()["payment_reference"].startswith("fake_ORD-")
+
+
+async def test_checkout_provider_failure_returns_502_and_rolls_back(
+    client: AsyncClient, outbox: dict[str, str], db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    customer, product = await _prepare_checkout(client, outbox, db, email="crash@example.com")
+    _FailingProvider.calls = 0
+
+    with _provider(monkeypatch, _FailingProvider):
+        response = await client.post(
+            f"{API}/orders",
+            headers=customer,
+            json={"shipping_address": shipping_address()},
+        )
+
+    assert response.status_code == 502
+    assert response.json()["code"] == "PAYMENT_PROVIDER_ERROR"
+    assert response.json()["detail"] == "Payment provider is unavailable"
+    assert _FailingProvider.calls == 1
+    assert (await client.get(f"{API}/products/{product['slug']}")).json()["stock"] == 5
+    assert len((await client.get(f"{API}/cart", headers=customer)).json()["items"]) == 1
+    assert await db.scalar(select(func.count()).select_from(Order)) == 0
+
+
+async def test_create_payment_preserves_app_error() -> None:
+    with pytest.raises(AppError) as exc:
+        await _create_payment(
+            _DecliningProvider(),
+            order_number="ORD-1",
+            amount=Decimal("10.00"),
+            currency="BRL",
+            customer_email="buyer@example.com",
+        )
+
+    assert exc.value.code == "PAYMENT_DECLINED"
+    assert exc.value.status_code == 402
+
+
+async def test_webhook_parser_crash_returns_502_and_counts_metric(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with _provider(monkeypatch, _BrokenParserProvider):
+        response = await client.post(
+            f"{API}/webhooks/payments/broken-webhook",
+            content=b"{}",
+            headers={"Content-Type": "application/json"},
+        )
+
+    assert response.status_code == 502
+    assert response.json()["code"] == "PAYMENT_PROVIDER_ERROR"
+    metrics = await client.get("/metrics")
+    assert (
+        'commerce_payment_webhooks_total{provider="broken-webhook",result="payment_provider_error"}'
+        in metrics.text
+    )

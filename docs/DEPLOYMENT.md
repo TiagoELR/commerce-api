@@ -81,7 +81,13 @@ de 30 s para drenar conexões. O readiness só libera tráfego com Postgres OK.
 O `commerce-worker` consome o outbox de e-mail (`EMAIL_DELIVERY=outbox`), expõe
 métricas em `:9100/metrics` e pode rodar com várias réplicas: o claim usa
 `FOR UPDATE SKIP LOCKED`. O `CronJob commerce-cleanup` roda diariamente às 03:00
-UTC (`python -m app.cli cleanup`) para aplicar a retenção.
+UTC (`python -m app.cli cleanup`) para aplicar a retenção. Falhas transitórias
+de lote são logadas e o loop continua no próximo poll; o shutdown isola erros
+de flush do OTel/Sentry, Redis e engine para não mascarar o encerramento.
+
+O checkout aplica `PAYMENT_PROVIDER_TIMEOUT_SECONDS` (padrão 10 s no ConfigMap)
+às chamadas ao provedor e retorna `502 PAYMENT_PROVIDER_ERROR` em timeout ou
+falha inesperada, com rollback de estoque/cupom/idempotência.
 
 ## 5. Verificação pós-deploy
 

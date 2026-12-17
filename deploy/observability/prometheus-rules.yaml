@@ -92,7 +92,7 @@ spec:
             sum by (provider, result) (
               rate(commerce_payment_webhooks_total{
                 job="commerce-api",
-                result=~"invalid_signature|invalid_webhook_payload|unsupported_payment_provider"
+                result=~"invalid_signature|invalid_webhook_payload|unsupported_payment_provider|payment_provider_error"
               }[5m])
             ) > 0
           for: 5m

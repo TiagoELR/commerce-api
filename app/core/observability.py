@@ -135,5 +135,11 @@ def shutdown_observability() -> None:
     """Flush queued spans/events before the process exits."""
     provider = trace.get_tracer_provider()
     if isinstance(provider, TracerProvider):
-        provider.shutdown()
-    sentry_sdk.flush(timeout=2.0)
+        try:
+            provider.shutdown()
+        except Exception:
+            logger.exception("tracing_shutdown_failed")
+    try:
+        sentry_sdk.flush(timeout=2.0)
+    except Exception:
+        logger.exception("sentry_flush_failed")

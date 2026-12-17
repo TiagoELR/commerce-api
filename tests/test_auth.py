@@ -156,3 +156,32 @@ async def test_forgot_password_does_not_leak_accounts(client: AsyncClient) -> No
     response = await client.post(f"{API}/auth/forgot-password", json={"email": "ghost@example.com"})
     assert response.status_code == 202
     assert "reset" not in response.json()
+
+
+async def test_registration_survives_sync_email_failure(client: AsyncClient, monkeypatch) -> None:
+    async def broken_email(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("smtp offline")
+
+    monkeypatch.setattr("app.services.auth.send_verification_email", broken_email)
+
+    user = await register(client, "email-outage@example.com")
+
+    assert user["email"] == "email-outage@example.com"
+    assert user["is_email_verified"] is False
+
+
+async def test_password_reset_request_survives_sync_email_failure(
+    client: AsyncClient, outbox: dict[str, str], monkeypatch
+) -> None:
+    await register(client, "reset-outage@example.com")
+
+    async def broken_email(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("smtp offline")
+
+    monkeypatch.setattr("app.services.auth.send_password_reset_email", broken_email)
+    response = await client.post(
+        f"{API}/auth/forgot-password", json={"email": "reset-outage@example.com"}
+    )
+
+    assert response.status_code == 202
+    assert "reset" not in response.json()

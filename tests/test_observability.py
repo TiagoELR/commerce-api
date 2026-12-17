@@ -221,3 +221,56 @@ def test_shutdown_observability_skips_foreign_provider(monkeypatch) -> None:
     observability.shutdown_observability()
 
     assert flushed == [2.0]
+
+
+def test_shutdown_observability_isolates_flush_failures(monkeypatch) -> None:
+    class BrokenProvider:
+        def shutdown(self) -> None:
+            raise RuntimeError("tracer shutdown failed")
+
+    flushed: list[float] = []
+
+    def broken_flush(timeout: float) -> None:
+        flushed.append(timeout)
+        raise RuntimeError("sentry flush failed")
+
+    monkeypatch.setattr(observability, "TracerProvider", BrokenProvider)
+    monkeypatch.setattr(observability.trace, "get_tracer_provider", lambda: BrokenProvider())
+    monkeypatch.setattr(observability.sentry_sdk, "flush", broken_flush)
+
+    observability.shutdown_observability()
+
+    assert flushed == [2.0]
+
+
+async def test_lifespan_isolates_shutdown_failures(monkeypatch) -> None:
+    import importlib
+
+    main_module = importlib.import_module("app.main")
+    calls: list[str] = []
+
+    async def fake_init_redis() -> None:
+        calls.append("redis_init")
+
+    def broken_observability() -> None:
+        calls.append("observability")
+        raise RuntimeError("observability failed")
+
+    async def broken_close_redis() -> None:
+        calls.append("redis_close")
+        raise RuntimeError("redis close failed")
+
+    async def broken_dispose() -> None:
+        calls.append("engine_dispose")
+        raise RuntimeError("engine dispose failed")
+
+    monkeypatch.setattr(main_module, "configure_logging", lambda: None)
+    monkeypatch.setattr(main_module, "init_redis", fake_init_redis)
+    monkeypatch.setattr(main_module, "shutdown_observability", broken_observability)
+    monkeypatch.setattr(main_module, "close_redis", broken_close_redis)
+    monkeypatch.setattr(main_module, "dispose_engine", broken_dispose)
+
+    async with main_module.lifespan(main_module.app):
+        calls.append("serving")
+
+    assert calls == ["redis_init", "serving", "observability", "redis_close", "engine_dispose"]

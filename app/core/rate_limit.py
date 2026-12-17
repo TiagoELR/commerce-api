@@ -24,15 +24,15 @@ class RateLimiter:
             return
         client_ip = request.client.host if request.client else "unknown"
         key = f"ratelimit:{self.scope}:{client_ip}"
-        redis = get_redis()
         try:
+            redis = get_redis()
             current = await redis.incr(key)
             if current == 1:
                 await redis.expire(key, self.window_seconds)
             if current > self.limit:
                 ttl = await redis.ttl(key)
                 raise RateLimitError(retry_after=max(ttl, 1))
-        except RedisError:
+        except (RedisError, RuntimeError):
             logger.warning("rate_limit_backend_unavailable", scope=self.scope)
 
 

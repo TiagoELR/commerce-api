@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import secrets
 import uuid
 from collections.abc import Mapping
@@ -10,7 +11,8 @@ from decimal import Decimal
 
 import structlog
 
-from app.core.errors import ConflictError, NotFoundError
+from app.core.config import get_settings
+from app.core.errors import AppError, ConflictError, NotFoundError, PaymentProviderError
 from app.core.metrics import ORDER_VALUE, ORDERS_CREATED, ORDERS_PAID, PAYMENT_WEBHOOKS
 from app.db.uow import UnitOfWork
 from app.models.coupon import CouponRedemption
@@ -18,7 +20,7 @@ from app.models.enums import CartStatus, OrderStatus
 from app.models.idempotency import StockMovement
 from app.models.order import Order, OrderItem
 from app.models.user import User
-from app.payments.base import PaymentEventType
+from app.payments.base import PaymentEventType, PaymentIntent, PaymentProvider
 from app.payments.registry import get_payment_provider
 from app.schemas.order import OrderCreate
 from app.services.coupons import validate_coupon
@@ -38,6 +40,45 @@ _TRANSITIONS: dict[OrderStatus, set[OrderStatus]] = {
 
 def _order_number() -> str:
     return f"ORD-{secrets.token_hex(5).upper()}"
+
+
+async def _create_payment(
+    provider: PaymentProvider,
+    *,
+    order_number: str,
+    amount: Decimal,
+    currency: str,
+    customer_email: str,
+) -> PaymentIntent:
+    """Call the provider with a hard timeout and a safe error boundary."""
+    timeout = get_settings().payment_provider_timeout_seconds
+    try:
+        return await asyncio.wait_for(
+            provider.create_payment(
+                order_number=order_number,
+                amount=amount,
+                currency=currency,
+                customer_email=customer_email,
+            ),
+            timeout=timeout,
+        )
+    except TimeoutError as exc:
+        logger.warning(
+            "payment_provider_timeout",
+            provider=provider.name,
+            order_number=order_number,
+            timeout_seconds=timeout,
+        )
+        raise PaymentProviderError("Payment provider timed out") from exc
+    except AppError:
+        raise
+    except Exception as exc:
+        logger.exception(
+            "payment_provider_create_failed",
+            provider=provider.name,
+            order_number=order_number,
+        )
+        raise PaymentProviderError() from exc
 
 
 async def _restore_stock(uow: UnitOfWork, order: Order, reason: str) -> None:
@@ -142,7 +183,8 @@ async def create_order(uow: UnitOfWork, user: User, data: OrderCreate) -> tuple[
 
     cart.status = CartStatus.CHECKED_OUT
 
-    intent = await provider.create_payment(
+    intent = await _create_payment(
+        provider,
         order_number=order.number,
         amount=order.total,
         currency=order.currency,
@@ -178,7 +220,13 @@ async def handle_payment_webhook(
     headers: Mapping[str, str],
 ) -> bool:
     provider = get_payment_provider(provider_name)
-    event = provider.parse_webhook(payload, headers)
+    try:
+        event = provider.parse_webhook(payload, headers)
+    except AppError:
+        raise
+    except Exception as exc:
+        logger.exception("payment_provider_parse_failed", provider=provider.name)
+        raise PaymentProviderError() from exc
 
     recorded = await uow.payment_events.add_if_absent(
         provider=provider.name, event_id=event.id, payload=event.raw

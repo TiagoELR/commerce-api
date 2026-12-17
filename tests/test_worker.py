@@ -117,3 +117,69 @@ async def test_worker_loop_survives_metrics_error_and_empty_poll(
 
     assert dispatch_calls == [1, 1]
     assert events[0].wait_calls == 2
+
+
+async def test_worker_loop_survives_batch_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    events = _install_fake_asyncio(monkeypatch)
+    dispatch_calls: list[int] = []
+
+    async def noop() -> None:
+        return None
+
+    async def flaky_dispatch() -> int:
+        dispatch_calls.append(1)
+        if len(dispatch_calls) == 1:
+            raise RuntimeError("database unavailable")
+        events[0].set()
+        return 1
+
+    monkeypatch.setattr(worker_module, "start_http_server", lambda _port: None)
+    monkeypatch.setattr(worker_module, "dispatch_batch", flaky_dispatch)
+    monkeypatch.setattr(worker_module, "dispose_engine", noop)
+
+    await worker_module.run(once=False)
+
+    assert dispatch_calls == [1, 1]
+    assert events[0].wait_calls == 1
+
+
+async def test_worker_once_propagates_batch_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    events = _install_fake_asyncio(monkeypatch)
+    disposed: list[bool] = []
+
+    async def noop() -> None:
+        return None
+
+    async def broken_dispatch() -> int:
+        raise RuntimeError("database offline")
+
+    async def dispose() -> None:
+        disposed.append(True)
+
+    monkeypatch.setattr(worker_module, "dispatch_batch", broken_dispatch)
+    monkeypatch.setattr(worker_module, "dispose_engine", dispose)
+
+    with pytest.raises(RuntimeError, match="database offline"):
+        await worker_module.run(once=True)
+
+    assert events[0].wait_calls == 0
+    assert disposed == [True]
+
+
+async def test_worker_survives_engine_dispose_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    events = _install_fake_asyncio(monkeypatch)
+
+    async def fake_dispatch() -> int:
+        events[0].set()
+        return 1
+
+    async def broken_dispose() -> None:
+        raise RuntimeError("engine dispose failed")
+
+    monkeypatch.setattr(worker_module, "start_http_server", lambda _port: None)
+    monkeypatch.setattr(worker_module, "dispatch_batch", fake_dispatch)
+    monkeypatch.setattr(worker_module, "dispose_engine", broken_dispose)
+
+    await worker_module.run(once=False)
+
+    assert events[0].is_set()

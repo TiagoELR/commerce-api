@@ -40,7 +40,13 @@ async def run(*, once: bool = False) -> None:
     )
     try:
         while not stop.is_set():
-            processed = await dispatch_batch()
+            try:
+                processed = await dispatch_batch()
+            except Exception:
+                logger.exception("worker_batch_failed")
+                if once:
+                    raise
+                processed = 0
             if once:
                 break
             if processed == 0:
@@ -49,7 +55,10 @@ async def run(*, once: bool = False) -> None:
                 except TimeoutError:
                     pass
     finally:
-        await dispose_engine()
+        try:
+            await dispose_engine()
+        except Exception:
+            logger.exception("worker_engine_dispose_failed")
         logger.info("worker_stopped")
 
 

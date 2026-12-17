@@ -66,7 +66,7 @@ async def get_current_user(
 
     try:
         revoked = await get_redis().exists(f"{ACCESS_DENYLIST_PREFIX}{jti}")
-    except RedisError:  # pragma: no cover - fail-open, short-lived tokens
+    except (RedisError, RuntimeError):  # pragma: no cover - fail-open, short-lived tokens
         revoked = 0
     if revoked:
         raise UnauthorizedError("TOKEN_REVOKED", "Session has been revoked")

@@ -64,6 +64,11 @@ def test_production_settings_reject_unsafe_values(
         ("outbox_batch_size", 0, "OUTBOX_BATCH_SIZE and OUTBOX_MAX_ATTEMPTS"),
         ("outbox_max_attempts", 0, "OUTBOX_BATCH_SIZE and OUTBOX_MAX_ATTEMPTS"),
         ("outbox_poll_seconds", 0, "OUTBOX_POLL_SECONDS must be positive"),
+        (
+            "payment_provider_timeout_seconds",
+            0,
+            "PAYMENT_PROVIDER_TIMEOUT_SECONDS must be positive",
+        ),
     ],
 )
 def test_general_settings_validate_ranges(field: str, value: object, message: str) -> None:

@@ -6,6 +6,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+import structlog
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
@@ -29,6 +30,8 @@ from app.version import __version__
 STATIC_DIR = Path(__file__).parent / "static"
 SWAGGER_DIR = STATIC_DIR / "swagger"
 
+logger = structlog.get_logger(__name__)
+
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -37,9 +40,18 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     try:
         yield
     finally:
-        shutdown_observability()
-        await close_redis()
-        await dispose_engine()
+        try:
+            shutdown_observability()
+        except Exception:
+            logger.exception("observability_shutdown_failed")
+        try:
+            await close_redis()
+        except Exception:
+            logger.exception("redis_close_failed")
+        try:
+            await dispose_engine()
+        except Exception:
+            logger.exception("engine_dispose_failed")
 
 
 def create_app() -> FastAPI:

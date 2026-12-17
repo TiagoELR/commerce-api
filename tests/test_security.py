@@ -22,8 +22,10 @@ from app.core.security import (
 )
 from tests.helpers import (
     API,
+    auth_headers,
     login,
     register,
+    register_and_login,
     verify_email,
 )
 
@@ -79,6 +81,41 @@ async def test_rate_limiter_blocks_after_limit(monkeypatch) -> None:
         await limiter(FakeRequest())  # type: ignore[arg-type]
     assert exc.value.headers["Retry-After"]
     await fake_redis.aclose()
+
+
+async def test_rate_limiter_fails_open_when_redis_unavailable(monkeypatch) -> None:
+    def unavailable() -> None:
+        raise RuntimeError("Redis client is not initialized")
+
+    monkeypatch.setattr("app.core.rate_limit.get_redis", unavailable)
+    monkeypatch.setattr(
+        "app.core.rate_limit.get_settings",
+        lambda: types.SimpleNamespace(rate_limit_enabled=True),
+    )
+
+    class FakeClient:
+        host = "10.0.0.2"
+
+    class FakeRequest:
+        client = FakeClient()
+
+    limiter = RateLimiter(limit=1, window_seconds=60, scope="unavailable")
+    await limiter(FakeRequest())  # type: ignore[arg-type]
+
+
+async def test_auth_fails_open_when_denylist_redis_unavailable(
+    client: AsyncClient, outbox: dict[str, str], monkeypatch
+) -> None:
+    tokens = await register_and_login(client, outbox, "fail-open@example.com")
+
+    def unavailable() -> None:
+        raise RuntimeError("Redis client is not initialized")
+
+    monkeypatch.setattr("app.api.deps.get_redis", unavailable)
+    response = await client.get(f"{API}/users/me", headers=auth_headers(tokens))
+
+    assert response.status_code == 200
+    assert response.json()["email"] == "fail-open@example.com"
 
 
 async def test_health_endpoints(client: AsyncClient) -> None:

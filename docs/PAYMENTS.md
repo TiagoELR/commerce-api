@@ -88,8 +88,8 @@ Pix ou redirect. Nenhuma credencial é exposta.
    assinatura.
 5. Registre via `register_provider` (import no `app/payments/__init__.py` ou
    entry point do seu pacote de plugin).
-6. Configure `PAYMENT_PROVIDER`, `PAYMENT_WEBHOOK_SECRET` e
-   `PAYMENT_PROVIDER_OPTIONS`.
+6. Configure `PAYMENT_PROVIDER`, `PAYMENT_WEBHOOK_SECRET`,
+   `PAYMENT_PROVIDER_OPTIONS` e `PAYMENT_PROVIDER_TIMEOUT_SECONDS`.
 7. Cadastre o endpoint público `POST /api/v1/webhooks/payments/<provider>` no
    gateway, com TLS e a mesma URL em todos os ambientes.
 
@@ -97,6 +97,29 @@ Chamadas HTTP ao gateway devem usar `httpx.AsyncClient` com timeout curto e
 traduzir falhas de rede/5xx para `PaymentProviderError` (502). O checkout
 deve permanecer transacional: crie o pedido e grave o `reference` retornado;
 se o gateway falhar, o rollback libera estoque e cupom.
+
+## Resiliência e proteção contra exceções
+
+- **Timeout rígido no checkout:** `create_payment` é envolvido por
+  `asyncio.wait_for` com `PAYMENT_PROVIDER_TIMEOUT_SECONDS` (padrão 10 s). O
+  timeout cancela a chamada e responde `502 PAYMENT_PROVIDER_ERROR`
+  (`Payment provider timed out`). Ainda assim, configure timeouts no cliente
+  HTTP do provedor real.
+- **Falhas inesperadas do provedor:** qualquer exceção não tratada em
+  `create_payment` é logada (`payment_provider_create_failed`) e convertida em
+  `PaymentProviderError` (502). `AppError` lançado pelo provedor é preservado
+  (ex.: regra de negócio/recusa com status próprio).
+- **Rollback do checkout:** se o provedor falhar, a transação faz rollback de
+  pedido, reserva de estoque, cupom, carrinho e chave de idempotência. O
+  cliente pode repetir a requisição com a mesma `Idempotency-Key`.
+- **Webhooks:** `InvalidSignatureError` e demais `AppError` do parser são
+  preservados (401/400); exceções inesperadas no `parse_webhook` viram
+  `PaymentProviderError` (502), incrementam
+  `commerce_payment_webhooks_total{result="payment_provider_error"}` e disparam
+  o alerta `CommerceApiWebhookFailures`.
+- **Worker do outbox:** falhas ao processar um lote (ex.: banco indisponível)
+  são logadas (`worker_batch_failed`) e o loop contínuo aguarda o próximo poll
+  em vez de encerrar. Em `--once`, a exceção é propagada para o comando falhar.
 
 ## Segurança de webhooks
 
@@ -113,6 +136,8 @@ se o gateway falhar, o rollback libera estoque e cupom.
 
 `tests/test_payments.py` cobre: criação de intenção, normalização de eventos,
 assinatura inválida/ausente, payload malformado, refund, provedor sem refund,
-registro/duplicidade/override, injeção de opções, seleção por configuração e o
-endpoint de capacidades. O fluxo completo de checkout/webhook continua em
-`tests/test_orders.py` usando o provider `fake`.
+registro/duplicidade/override, injeção de opções, seleção por configuração,
+timeout/falha do provedor com rollback do checkout, preservação de `AppError`,
+falha inesperada do parser de webhook e o endpoint de capacidades. O fluxo
+completo de checkout/webhook continua em `tests/test_orders.py` usando o
+provider `fake`.
