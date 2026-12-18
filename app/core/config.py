@@ -39,6 +39,9 @@ class Settings(BaseSettings):
     password_reset_ttl_minutes: int = 30
     # When true, admin endpoints require MFA to be enabled on the admin user.
     admin_mfa_required: bool = False
+    # B2B API keys always expire; callers may request a shorter TTL up to the max.
+    api_key_default_ttl_days: int = 90
+    api_key_max_ttl_days: int = 365
 
     database_url: str = "postgresql+asyncpg://commerce:commerce@localhost:5432/commerce"
     db_pool_size: int = 10
@@ -54,6 +57,8 @@ class Settings(BaseSettings):
     rate_limit_checkout_window_seconds: int = 60
     rate_limit_webhook_limit: int = 120
     rate_limit_webhook_window_seconds: int = 60
+    rate_limit_api_key_limit: int = 120
+    rate_limit_api_key_window_seconds: int = 60
 
     # Optional bot protection on register/login (configure the secret only
     # when captcha_provider is not "none").
@@ -144,9 +149,15 @@ class Settings(BaseSettings):
             "rate_limit_checkout_window_seconds",
             "rate_limit_webhook_limit",
             "rate_limit_webhook_window_seconds",
+            "rate_limit_api_key_limit",
+            "rate_limit_api_key_window_seconds",
         ):
             if getattr(self, name) < 1:
                 raise ValueError(f"{name.upper()} must be positive")
+        if self.api_key_default_ttl_days < 1:
+            raise ValueError("API_KEY_DEFAULT_TTL_DAYS must be positive")
+        if self.api_key_max_ttl_days < self.api_key_default_ttl_days:
+            raise ValueError("API_KEY_MAX_TTL_DAYS must be >= API_KEY_DEFAULT_TTL_DAYS")
         if self.jwt_keys:
             if self.jwt_active_kid not in self.jwt_keys:
                 raise ValueError("JWT_ACTIVE_KID must exist in JWT_KEYS")

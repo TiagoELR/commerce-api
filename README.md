@@ -2,8 +2,9 @@
 
 API REST de e-commerce em **FastAPI**, assíncrona, preparada para produção em
 Kubernetes. Autenticação completa (Argon2id, JWT access com rotação de chaves +
-refresh com rotação e detecção de reuso, MFA TOTP, captcha opcional), catálogo,
-estoque, carrinho, cupons, pedidos, pagamentos plugáveis e webhooks idempotentes.
+refresh com rotação e detecção de reuso, MFA TOTP, captcha opcional), API keys
+B2B com escopos e rotação, catálogo, estoque, carrinho, cupons, pedidos,
+pagamentos plugáveis e webhooks idempotentes.
 
 ## Stack
 
@@ -13,7 +14,7 @@ estoque, carrinho, cupons, pedidos, pagamentos plugáveis e webhooks idempotente
 | Dados | PostgreSQL 16 + SQLAlchemy 2 (async) + asyncpg (PgBouncer em produção) |
 | Migrações | Alembic |
 | Cache/rate limit | Redis 7 |
-| Auth | Argon2id, JWT HS256/HS512 com `kid`/`JWT_KEYS`, refresh tokens opacos com hash SHA-256, MFA TOTP (RFC 6238), captcha opcional (Turnstile/hCaptcha) |
+| Auth | Argon2id, JWT HS256/HS512 com `kid`/`JWT_KEYS`, refresh tokens opacos com hash SHA-256, API keys B2B com escopos (`X-API-Key`), MFA TOTP (RFC 6238), captcha opcional (Turnstile/hCaptcha) |
 | Observabilidade | structlog (JSON + trace_id), Prometheus (HTTP/negócio/pool/SLO), OpenTelemetry (OTLP), Sentry opcional, Grafana/Loki/Tempo/Alertmanager |
 | Stack local completa | ingress-nginx, metrics-server, Prometheus, Alertmanager, Grafana, kube-state-metrics, OTel Collector, Tempo, Loki, Promtail, Mailpit |
 | Assincronia | Outbox transacional + worker com retry/backoff + DLQ administrativa + CronJob de retenção |
@@ -105,21 +106,23 @@ make test        # ou: uv run pytest -q
 make cov         # cobertura com gate de 70%
 ```
 
-Cobertura atual (163 testes, ~97% de cobertura de branches): fluxo de
+Cobertura atual (170 testes, ~97% de cobertura de branches): fluxo de
 cadastro/verificação/reenvio/login, rotação e reuso de refresh, rotação de
 chaves JWT (`kid`), logout com denylist, reset de senha, perfil, MFA
-TOTP/setup/login/disable e exigência para admin, captcha, exclusão/anonimização
-LGPD, RBAC, auditoria administrativa, CRUD de catálogo/cupons, endereços,
-carrinho, checkout com cupom, baixa/restauração de estoque, webhook assinado,
-idempotência de checkout, testes de concorrência (overselling, `max_uses`,
-webhooks duplicados, corrida cancelamento x pagamento, criação de carrinho e
-rotação de refresh), rate limit fail-open/fail-closed e por usuário, health
-check degradado (Postgres/Redis), validação de configuração de produção,
-headers de segurança/HSTS e docs ocultos em produção, entrega de e-mail
-(console, SMTP com starttls/login e links), circuit breaker/timeout SMTP,
-bootstrap de observabilidade (OTLP, Sentry, tracing e shutdown), feature flags,
-snapshot OpenAPI, CLI administrativa, worker do outbox, dead-letter retry e
-payloads inválidos no outbox.
+TOTP/setup/login/disable e exigência para admin, captcha, API keys B2B (hash
+SHA-256, exibição única, escopos, expiração, rotação, revogação, isolamento por
+usuário, auditoria e rate limit por hash), exclusão/anonimização LGPD, RBAC,
+auditoria administrativa, CRUD de catálogo/cupons, endereços, carrinho, checkout
+com cupom, baixa/restauração de estoque, webhook assinado, idempotência de
+checkout, testes de concorrência (overselling, `max_uses`, webhooks duplicados,
+corrida cancelamento x pagamento, criação de carrinho e rotação de refresh),
+rate limit fail-open/fail-closed e por usuário, health check degradado
+(Postgres/Redis), validação de configuração de produção, headers de
+segurança/HSTS e docs ocultos em produção, entrega de e-mail (console, SMTP com
+starttls/login e links), circuit breaker/timeout SMTP, bootstrap de
+observabilidade (OTLP, Sentry, tracing e shutdown), feature flags, snapshot
+OpenAPI, CLI administrativa, worker do outbox, dead-letter retry e payloads
+inválidos no outbox.
 
 ## Testes de carga
 
@@ -156,6 +159,9 @@ locais e troubleshooting em [docs/LOAD_TESTING.md](docs/LOAD_TESTING.md).
 | POST | `/api/v1/auth/reset-password` | Redefine senha |
 | GET | `/api/v1/users/me` | Perfil autenticado |
 | DELETE | `/api/v1/users/me` | Anonimiza/exclui conta (senha obrigatória) |
+| GET · POST | `/api/v1/users/me/api-keys` | Lista/cria API keys B2B (segredo exibido só na criação) |
+| POST | `/api/v1/users/me/api-keys/{id}/rotate` | Rotaciona a chave (revoga a anterior) |
+| DELETE | `/api/v1/users/me/api-keys/{id}` | Revoga a chave imediatamente |
 | GET | `/api/v1/products` | Catálogo com busca/paginação |
 | GET | `/api/v1/cart` | Carrinho atual |
 | POST | `/api/v1/cart/items` | Adiciona item |
@@ -176,6 +182,27 @@ de erros em [`docs/ERRORS.md`](docs/ERRORS.md).
 Erros seguem **RFC 9457** (`application/problem+json`) com `code`, `request_id`
 e, em validação, a lista `errors`.
 
+### API keys B2B
+
+Crie a chave com a sessão JWT (a chave crua é retornada **uma única vez**) e
+use `X-API-Key` nos endpoints de carrinho, endereços, pedidos e descoberta de
+pagamentos:
+
+```bash
+curl -X POST http://localhost:8000/api/v1/users/me/api-keys \
+  -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"name":"ERP","scopes":["orders:read","cart:write"]}'
+
+curl http://localhost:8000/api/v1/orders -H "X-API-Key: $API_KEY"
+```
+
+Escopos: `orders:read|write`, `cart:read|write`, `addresses:read|write` e
+`payments:read`. A chave tem expiração padrão de 90 dias (máx. 365), pode ser
+rotacionada/revogada, é auditada e limitada a 120 req/60s por hash. Endpoints
+de perfil, gestão de chaves, auth e admin continuam exclusivos de JWT. Detalhes
+em [`docs/API_GOVERNANCE.md`](docs/API_GOVERNANCE.md#api-keys-b2b).
+
 ## Decisões relevantes
 
 - **Repository + Unit of Work**: rotas não conhecem SQL; serviços controlam a
@@ -191,9 +218,13 @@ e, em validação, a lista `errors`.
   webhooks com HMAC-SHA256 e serve de referência; um gateway real entra sem
   alterar o serviço de pedidos.
 - **Rate limit e falha controlada**: throttle geral/webhooks e denylist falham
-  abertos; login/cadastro/recuperação/MFA/checkout falham fechados (`503
-  RATE_LIMIT_UNAVAILABLE`) se o Redis cair. Checkout é limitado por usuário;
-  o Postgres permanece dependência dura.
+  abertos; login/cadastro/recuperação/MFA/checkout/API keys falham fechados
+  (`503 RATE_LIMIT_UNAVAILABLE`) se o Redis cair. Checkout é limitado por
+  usuário/API key e cada chave B2B tem limite próprio pelo hash; o Postgres
+  permanece dependência dura.
+- **API keys B2B**: hash SHA-256 persistido, segredo exibido uma vez, escopos
+  por endpoint, expiração obrigatória, rotação/revogação auditadas e aceitação
+  de `X-API-Key` apenas em endpoints selecionados; gestão e admin exigem JWT.
 - **Rotação de chaves JWT**: `JWT_KEYS`/`JWT_ACTIVE_KID` assinam com `kid` e
   aceitam chaves antigas durante a janela de rotação.
 - **MFA/captcha/auditoria**: TOTP sem dependências extras; admins podem exigir

@@ -41,11 +41,29 @@ stack trace; logs correlacionam pelo `request_id` e `trace_id`.
 | 401 | `INVALID_REFRESH_TOKEN` / `TOKEN_REVOKED` / `REFRESH_TOKEN_EXPIRED` / `REFRESH_TOKEN_REUSED` | Fluxo de refresh/logout; reuso revoga a família |
 | 401 | `INVALID_MFA_CODE` | Login com MFA ativo e `otp` ausente/errado |
 | 401 | `INVALID_SIGNATURE` | Assinatura HMAC de webhook inválida |
+| 401 | `INVALID_API_KEY` / `API_KEY_REVOKED` / `API_KEY_EXPIRED` | `X-API-Key` inválida, revogada ou expirada em endpoint com escopo |
 | 403 | `FORBIDDEN` / `ADMIN_REQUIRED` | RBAC insuficiente |
+| 403 | `INSUFFICIENT_SCOPE` | API key válida, mas sem o escopo exigido pelo endpoint |
 | 403 | `MFA_REQUIRED` | Admin com `ADMIN_MFA_REQUIRED=true` sem MFA habilitado |
 | 403 | `ACCOUNT_DISABLED` | Conta desativada/excluída |
 | 403 | `EMAIL_NOT_VERIFIED` | Login antes da verificação de e-mail |
 | 409 | `EMAIL_ALREADY_REGISTERED` | Cadastro duplicado |
+
+### API keys B2B
+
+| HTTP | `code` | Quando |
+|---|---|---|
+| 400 | `INVALID_API_KEY_EXPIRY` | `expires_at` no passado ou acima de `API_KEY_MAX_TTL_DAYS` |
+| 404 | `API_KEY_NOT_FOUND` | Chave inexistente ou pertencente a outro usuário |
+| 409 | `API_KEY_ALREADY_REVOKED` | Revogação/rotação de chave já revogada |
+| 401 | `INVALID_API_KEY` / `API_KEY_REVOKED` / `API_KEY_EXPIRED` | Falha de autenticação via `X-API-Key` |
+| 403 | `INSUFFICIENT_SCOPE` | Escopo ausente para o endpoint solicitado |
+
+Chaves são criadas/rotacionadas/revogadas em `/api/v1/users/me/api-keys` com
+JWT (a própria API key não gerencia chaves). O segredo completo só aparece na
+resposta de criação/rotação; a listagem expõe apenas prefixo, escopos, datas e
+`last_used_at`. Escopos e endpoints estão em
+[`API_GOVERNANCE.md`](API_GOVERNANCE.md#api-keys-b2b).
 
 ### MFA, captcha e exclusão de conta
 
@@ -74,8 +92,10 @@ de pedidos é preservado para obrigações fiscais.
 
 Rate limits padrão (configuráveis): geral 300/60s por IP (fail-open); login
 10/60s, cadastro 5/300s, recuperação 5/300s, refresh 30/60s, MFA 10/60s (por
-usuário), checkout 20/60s por usuário — todos fail-closed; webhook 120/60s por
-IP (fail-open, pois o banco deduplica eventos).
+usuário), checkout 20/60s por usuário, API keys 120/60s por hash da chave —
+todos fail-closed; webhook 120/60s por IP (fail-open, pois o banco deduplica
+eventos). O limiter de checkout também identifica requisições por API key
+quando não há Bearer.
 
 ### Validação e recursos
 

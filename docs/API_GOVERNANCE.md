@@ -59,22 +59,72 @@ Endpoints obsoletos seguem um ciclo mínimo de **2 releases estáveis ou 90 dias
 - Paginação usa o envelope `{items,total,limit,offset}` (`app/schemas/common.py`).
 - Idempotência: `Idempotency-Key` no checkout; webhooks deduplicados por
   `(provider, event_id)`.
-- Autenticação: `Authorization: Bearer <access>`; refresh tokens opacos;
-  endpoints admin exigem papel `admin` e, com `ADMIN_MFA_REQUIRED=true`, MFA
-  TOTP ativo.
+- Autenticação de usuário/sessão: `Authorization: Bearer <access>`; refresh
+  tokens opacos; endpoints admin exigem papel `admin` e, com
+  `ADMIN_MFA_REQUIRED=true`, MFA TOTP ativo.
+- Autenticação programática B2B: header `X-API-Key` aceito apenas nos endpoints
+  selecionados de carrinho, endereços, pedidos e descoberta de pagamentos
+  (detalhes abaixo). Endpoints admin, de perfil/senha/MFA, de gestão de chaves e
+  webhooks continuam exclusivos de JWT/assinatura HMAC.
+
+## API keys B2B
+
+- **Formato e armazenamento**: `cmk_<live|test>_<10 hex>_<secret>` (`live`
+  somente em `ENVIRONMENT=production`; demais ambientes usam `test`). O prefixo
+  `cmk_<env>_<hex>` é público e exibido em listagens/logs de auditoria; apenas o
+  SHA-256 da chave completa é persistido (`key_hash`). A chave completa é
+  retornada **uma única vez** na criação/rotação e nunca aparece em respostas de
+  listagem, logs ou auditoria.
+- **Ciclo de vida**:
+  - `GET /api/v1/users/me/api-keys` lista as chaves do usuário (metadados e
+    `last_used_at`, sem segredo nem hash).
+  - `POST /api/v1/users/me/api-keys` cria uma chave com `name`, `scopes`
+    (mínimo 1, sem duplicatas) e `expires_at` opcional. O TTL padrão é 90 dias
+    (`API_KEY_DEFAULT_TTL_DAYS`) e o máximo 365 dias
+    (`API_KEY_MAX_TTL_DAYS`); datas passadas/acima do máximo retornam
+    `400 INVALID_API_KEY_EXPIRY`.
+  - `POST /api/v1/users/me/api-keys/{id}/rotate` revoga a chave anterior
+    (`revoked_reason=rotated`) e emite uma nova com o mesmo nome/escopos e novo
+    prazo (corpo opcional `{expires_at}`), em transação única.
+  - `DELETE /api/v1/users/me/api-keys/{id}` revoga imediatamente a chave
+    (`revoked_reason=revoked`); repetir retorna `409 API_KEY_ALREADY_REVOKED`.
+    Exclusão de conta revoga todas as chaves (`account_deleted`).
+  - Criação, rotação e revocação registram `api_key.created`,
+    `api_key.rotated` e `api_key.revoked` em `audit_logs` (com prefixo, nome,
+    escopos e expiração, nunca a chave/hash).
+- **Escopos e endpoints** (a JWT do dono continua com acesso total; a API key só
+  acessa o que tiver escopo):
+
+  | Escopo | Endpoints |
+  |---|---|
+  | `orders:read` | `GET /orders`, `GET /orders/{id}` |
+  | `orders:write` | `POST /orders`, `POST /orders/{id}/cancel` |
+  | `cart:read` | `GET /cart` |
+  | `cart:write` | `POST /cart/items`, `PATCH/DELETE /cart/items/{id}`, `DELETE /cart` |
+  | `addresses:read` | `GET /addresses` |
+  | `addresses:write` | `POST /addresses`, `PATCH/DELETE /addresses/{id}` |
+  | `payments:read` | `GET /payments/providers` |
+
+  Escopo ausente retorna `403 INSUFFICIENT_SCOPE`. Quando `Authorization` e
+  `X-API-Key` são enviados juntos, o Bearer prevalece.
+- **Validação e limite**: cada requisição verifica hash, revogação, expiração e
+  usuário ativo (`401 INVALID_API_KEY` / `API_KEY_REVOKED` / `API_KEY_EXPIRED`);
+  `last_used_at` é atualizado no máximo uma vez por minuto. O rate limit por
+  chave é `120/60s` (`RATE_LIMIT_API_KEY_LIMIT`/`_WINDOW_SECONDS`), indexado pelo
+  hash SHA-256 da chave (nunca o valor cru) e falha fechado (`503
+  RATE_LIMIT_UNAVAILABLE`) se o Redis estiver indisponível; o limiter de
+  checkout também usa a identidade da chave. Essas mudanças são aditivas e
+  compatíveis com `v1`.
 
 ## Evolução planejada
 
-Itens de roadmap para a superfície B2B/plataforma, ainda não implementados:
+Itens de roadmap restantes para a superfície B2B/plataforma:
 
-- **API keys B2B**: chaves com prefixo identificável, hash persistido,
-  escopos, expiração/revogação, rotação e rate limit por chave; autenticação
-  alternativa via header dedicado em endpoints selecionados.
 - **Webhooks de saída assinados**: assinaturas de eventos de pedido/pagamento
   com HMAC, retry/backoff via outbox transacional, dead-letter e replay
   administrativo.
 - **`Deprecation`/`Sunset` automáticos**: middleware baseado em metadados da
   rota, com testes de contrato.
 
-Elas seguem a política de versionamento acima e entram em `v1` de forma aditiva
-quando implementadas.
+Eles seguem a política de versionamento acima e entram em `v1` de forma aditiva
+quando implementados.

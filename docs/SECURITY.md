@@ -33,6 +33,26 @@
   `JWT_ACTIVE_KID`, aguardar expiração dos tokens, remover chave antiga; em
   vazamento, remova a chave comprometida imediatamente.
 
+## API keys B2B
+
+- Formato `cmk_<live|test>_<10 hex>_<secret>`; `live` apenas em produção. A
+  chave completa tem ~240 bits de entropia e é armazenada **somente** como
+  SHA-256 (`api_keys.key_hash`), com prefixo público para identificação em
+  listagens/auditoria. A chave crua aparece só uma vez na criação/rotação.
+- Escopos explícitos por menor privilégio (`orders:read|write`,
+  `cart:read|write`, `addresses:read|write`, `payments:read`), validados a cada
+  requisição; `X-API-Key` só é aceito em endpoints selecionados. Gestão de
+  chaves, perfil, senha/MFA, logout e endpoints admin exigem JWT (admins também
+  sujeitos a `ADMIN_MFA_REQUIRED`).
+- Expiração obrigatória (padrão 90 dias, máximo 365 via
+  `API_KEY_DEFAULT_TTL_DAYS`/`API_KEY_MAX_TTL_DAYS`), revogação imediata,
+  rotação atômica (`revoked_reason=rotated`), `last_used_at` (escrita limitada a
+  1/min) e revogação em massa na exclusão de conta (`account_deleted`).
+- Rate limit por chave `120/60s`, indexado pelo hash SHA-256 (nunca pela chave
+  crua), fail-closed se o Redis cair; checkout também usa a identidade da chave.
+- Eventos `api_key.created`, `api_key.rotated` e `api_key.revoked` são
+  auditados sem expor segredo/hash. CORS permite explicitamente `X-API-Key`.
+
 ## MFA, captcha e auditoria
 
 - MFA TOTP (RFC 6238, 6 dígitos, 30 s, janela ±1) por usuário:
@@ -57,10 +77,11 @@
   `Content-Security-Policy`, `Cache-Control: no-store` e HSTS em produção.
 - Rate limit Redis: geral 300/60s por IP (fail-open), login 10/60s, cadastro
   5/300s, recuperação 5/300s, refresh 30/60s, MFA 10/60s por usuário, checkout
-  20/60s por usuário (`by_user`), webhooks 120/60s por IP. Rotas sensíveis
-  (auth/MFA/checkout) **falham fechadas** quando o Redis está indisponível
-  (`503 RATE_LIMIT_UNAVAILABLE` + `Retry-After: 1`); webhooks e throttle geral
-  falham abertos (o banco deduplica eventos de pagamento). Atrás do ingress,
+  20/60s por usuário/API key, API keys 120/60s por hash de chave, webhooks
+  120/60s por IP. Rotas sensíveis (auth/MFA/checkout/API key) **falham
+  fechadas** quando o Redis está indisponível (`503 RATE_LIMIT_UNAVAILABLE` +
+  `Retry-After: 1`); webhooks e throttle geral falham abertos (o banco deduplica
+  eventos de pagamento). Atrás do ingress,
   `FORWARDED_ALLOW_IPS` lista apenas faixas privadas/confiáveis do proxy
   (padrão do base: `10.0.0.0/8,172.16.0.0/12,192.168.0.0/16`; overlay local
   usa `"*"`); nunca use `*` em produção.
@@ -145,6 +166,7 @@ Ingress, geração de links de e-mail e protocolo SMTP (starttls/login).
 - [ ] CORS e `ALLOWED_HOSTS` explícitos
 - [ ] Rate limit validado atrás do ingress (`FORWARDED_ALLOW_IPS` restrito)
 - [ ] `ADMIN_MFA_REQUIRED=true` e MFA configurado para todos os admins
+- [ ] API keys B2B com escopos mínimos, TTL curto e rotação periódica
 - [ ] Captcha habilitado se houver exposição pública de cadastro/login
 - [ ] External Secrets/Kyverno/cosign ativos e imagens assinadas admitidas
 - [ ] E-mail transacional real (SMTP) testado e dead-letter monitorado

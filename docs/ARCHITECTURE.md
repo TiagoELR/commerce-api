@@ -56,6 +56,20 @@ carrega o papel para autorização, mas o usuário é sempre recarregado do banc
 podem ser obrigados a ter MFA (`ADMIN_MFA_REQUIRED`). Captcha opcional protege
 cadastro/login, e a exclusão de conta anonimiza o usuário preservando pedidos.
 
+### API keys B2B
+
+Usuários autenticados por JWT gerenciam chaves em `/users/me/api-keys`
+(criação, listagem, rotação e revogação). A chave crua
+(`cmk_<live|test>_<prefixo>_<segredo>`) é exibida uma única vez; o banco guarda
+apenas SHA-256, prefixo público, escopos, expiração e datas de uso/revogação.
+Endpoints selecionados de carrinho, endereços, pedidos e descoberta de
+pagamentos aceitam `X-API-Key` (ou Bearer) via `get_auth_context` +
+`require_scope`; cada requisição valida hash, revogação, expiração, usuário
+ativo e escopo, atualiza `last_used_at` (no máximo 1/min) e aplica rate limit
+por hash da chave. Endpoints de gestão de chaves, perfil, autenticação e admin
+permanecem exclusivos de JWT; detalhes em
+[`API_GOVERNANCE.md`](API_GOVERNANCE.md#api-keys-b2b).
+
 ## Fluxo de checkout
 
 ```
@@ -82,8 +96,9 @@ O pagamento é confirmado por webhook:
 
 ## Modelo de dados (resumo)
 
-- `users` (com `mfa_enabled`/`mfa_secret`), `addresses`, `refresh_tokens`,
-  `email_verification_tokens`, `password_reset_tokens`
+- `users` (com `mfa_enabled`/`mfa_secret`), `addresses`, `api_keys` (hash
+  SHA-256, prefixo, escopos, expiração/revogação/último uso),
+  `refresh_tokens`, `email_verification_tokens`, `password_reset_tokens`
 - `categories`, `products`, `stock_movements`
 - `carts`, `cart_items` (um carrinho ativo por usuário via índice parcial)
 - `orders`, `order_items`, `payment_events`

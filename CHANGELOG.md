@@ -25,6 +25,14 @@ exigem `/api/v2`).
   dead-letter e exclusão de conta são registradas.
 - `FORWARDED_ALLOW_IPS` base restrito a faixas privadas (overlay local mantém
   `"*"`).
+- API keys B2B (`/api/v1/users/me/api-keys`): chaves com prefixo identificável
+  (`cmk_<live|test>_...`), hash SHA-256 persistido, exibição única, escopos
+  (`orders:*`, `cart:*`, `addresses:*`, `payments:read`), expiração padrão de
+  90 dias (máx. 365), rotação atômica, revogação, `last_used_at`, auditoria
+  (`api_key.created|rotated|revoked`) e autenticação alternativa `X-API-Key`
+  em endpoints selecionados; rate limit de 120/60s por hash de chave
+  (fail-closed) e revogação em massa na exclusão de conta. Inclui migração
+  `api_keys`, testes e atualização do snapshot OpenAPI.
 
 ### Operação e resiliência
 
@@ -59,8 +67,8 @@ exigem `/api/v2`).
 
 - P0.1: adapter de gateway de pagamento real e fluxo de reembolso/`REFUNDED`
   (o provider `fake` permanece como referência).
-- API keys B2B, webhooks de saída assinados e headers automáticos
-  `Deprecation`/`Sunset` (política documentada em `docs/API_GOVERNANCE.md`).
+- Webhooks de saída assinados e headers automáticos `Deprecation`/`Sunset`
+  (política documentada em `docs/API_GOVERNANCE.md`).
 
 ## [0.1.0]
 

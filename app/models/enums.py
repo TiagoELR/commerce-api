@@ -12,6 +12,16 @@ class UserRole(str, enum.Enum):
     ADMIN = "admin"
 
 
+class ApiScope(str, enum.Enum):
+    ORDERS_READ = "orders:read"
+    ORDERS_WRITE = "orders:write"
+    CART_READ = "cart:read"
+    CART_WRITE = "cart:write"
+    ADDRESSES_READ = "addresses:read"
+    ADDRESSES_WRITE = "addresses:write"
+    PAYMENTS_READ = "payments:read"
+
+
 class CartStatus(str, enum.Enum):
     ACTIVE = "active"
     CHECKED_OUT = "checked_out"

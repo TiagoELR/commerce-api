@@ -9,17 +9,19 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Header
 from fastapi.responses import JSONResponse
 
-from app.api.deps import CurrentUser, Uow
+from app.api.deps import Uow, require_scope
 from app.core.errors import AppError, ConflictError, NotFoundError
 from app.core.metrics import CHECKOUT_ATTEMPTS
 from app.core.pagination import PageParams, page_params
-from app.core.rate_limit import checkout_limiter
+from app.core.rate_limit import api_key_limiter, checkout_limiter
+from app.models.enums import ApiScope
 from app.models.idempotency import IdempotencyKey
+from app.models.user import User
 from app.schemas.common import Page
 from app.schemas.order import OrderCreate, OrderCreated, OrderRead
 from app.services import orders as order_service
 
-router = APIRouter(prefix="/orders", tags=["orders"])
+router = APIRouter(prefix="/orders", tags=["orders"], dependencies=[Depends(api_key_limiter)])
 
 
 def _hash_payload(payload: OrderCreate) -> str:
@@ -34,7 +36,7 @@ def _hash_payload(payload: OrderCreate) -> str:
 )
 async def create_order(
     payload: OrderCreate,
-    user: CurrentUser,
+    user: Annotated[User, Depends(require_scope(ApiScope.ORDERS_WRITE))],
     uow: Uow,
     idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key", max_length=120)] = None,
 ) -> OrderCreated | JSONResponse:
@@ -90,7 +92,7 @@ def _replay(record: IdempotencyKey, request_hash: str) -> JSONResponse:
 
 @router.get("", response_model=Page[OrderRead])
 async def list_orders(
-    user: CurrentUser,
+    user: Annotated[User, Depends(require_scope(ApiScope.ORDERS_READ))],
     uow: Uow,
     pagination: Annotated[PageParams, Depends(page_params)],
 ) -> Page[OrderRead]:
@@ -106,7 +108,11 @@ async def list_orders(
 
 
 @router.get("/{order_id}", response_model=OrderRead)
-async def get_order(order_id: uuid.UUID, user: CurrentUser, uow: Uow) -> OrderRead:
+async def get_order(
+    order_id: uuid.UUID,
+    user: Annotated[User, Depends(require_scope(ApiScope.ORDERS_READ))],
+    uow: Uow,
+) -> OrderRead:
     order = await uow.orders.get_for_user(order_id, user.id)
     if order is None:
         raise NotFoundError("ORDER_NOT_FOUND", "Order not found")
@@ -114,6 +120,10 @@ async def get_order(order_id: uuid.UUID, user: CurrentUser, uow: Uow) -> OrderRe
 
 
 @router.post("/{order_id}/cancel", response_model=OrderRead)
-async def cancel_order(order_id: uuid.UUID, user: CurrentUser, uow: Uow) -> OrderRead:
+async def cancel_order(
+    order_id: uuid.UUID,
+    user: Annotated[User, Depends(require_scope(ApiScope.ORDERS_WRITE))],
+    uow: Uow,
+) -> OrderRead:
     order = await order_service.cancel_order(uow, user, order_id)
     return OrderRead.model_validate(order)
