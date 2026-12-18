@@ -1,0 +1,226 @@
+# Runbooks de alertas
+
+Cada alerta de `deploy/observability/prometheus-rules.yaml` aponta para uma
+âncora deste documento (`runbook_url`). Comece sempre pelos sinais básicos:
+
+```bash
+kubectl -n commerce get pods,deploy,jobs,hpa
+kubectl -n commerce logs deploy/commerce-api --tail=200
+kubectl -n commerce logs deploy/commerce-worker --tail=200
+curl -fsS localhost:8000/health/ready | jq
+curl -fsS localhost:8000/metrics | grep -E 'commerce_|http_requests_total' | head -50
+```
+
+No cluster local, `make cluster-forward` expõe Prometheus (`:9090`), Grafana
+(`:3000`), Alertmanager (`:9093`), Tempo (`:3200`), Loki (`:3100`) e Mailpit
+(`:8025`). Em produção, use o Grafana/Prometheus do provedor e os links de
+trace/log correlacionados por `trace_id`.
+
+## CommerceApiSLOFastBurn
+
+**Significado**: o orçamento de erro de disponibilidade (99,9%) está queimando
+> 14,4x nas janelas de 5 min e 1 h. Há impacto visível em usuários.
+
+1. Abra o dashboard **Commerce API** e identifique a rota/status dominante em
+   `HTTP requests by status` e `5xx error ratio`.
+2. Verifique se o problema coincide com um deploy recente:
+   `kubectl -n commerce rollout history deploy/commerce-api`.
+3. Se o deploy for a causa provável, faça rollback imediato:
+   `kubectl -n commerce rollout undo deploy/commerce-api` (ou reverta o commit
+   de promoção no GitOps — ver [`CHANGE_MANAGEMENT.md`](CHANGE_MANAGEMENT.md)).
+4. Confira dependências: `/health/ready` (Postgres/Redis), `Database pool`,
+   logs de exceção não tratada e alertas de webhook/outbox correlatos.
+5. Se o tráfego for legítimo e houver capacidade, escale o HPA ou aumente
+   `replicas` temporariamente; se for abuso, bloqueie no ingress/WAF.
+6. Registre início/fim e causa provável no canal de incidentes e abra
+   postmortem em até 2 dias úteis.
+
+## CommerceApiSLOSlowBurn
+
+**Significado**: taxa de erro elevada de forma sustentada (6x em 1h e 6h), sem
+necessariamente página imediata. Evita que um erro crônico consuma o orçamento.
+
+1. Compare `5xx error ratio` por rota e por `status` no Grafana (1h/6h).
+2. Procure deploys, mudanças de configuração ou aumento de tráfego nas últimas
+   24 h; verifique `CHANGELOG.md` e histórico do Argo CD.
+3. Investigue dependências degradadas: latência de banco, timeout do provedor
+   de pagamento, SMTP/circuit breaker, Redis (rate limit/denylist).
+4. Abra um ticket de confiabilidade com o gráfico e a rota afetada; não é
+   necessário rollback de emergência se não houver piora rápida.
+5. Se evoluir para `CommerceApiSLOFastBurn`, siga o runbook crítico.
+
+## CommerceApiSLOLatencyBreach
+
+**Significado**: p95 acima de 500 ms por 10 minutos.
+
+1. No dashboard, veja `Latency` por rota e se o pico é em leitura, checkout ou
+   webhook.
+2. Verifique `Database pool` (checked_out/size/overflow), slow queries e
+   saturação de CPU/memória dos pods (`kubectl top pods -n commerce`).
+3. Cheque timeouts e circuit breaker de SMTP/pagamento e latência do Redis;
+   picos de checkout podem refletir lock de estoque ou dependência externa.
+4. Ações: escale réplicas/HPA, adicione índice/migração se houver query lenta
+   recorrente, reduza `OTEL_TRACES_SAMPLE_RATIO` se o exportador estiver
+   degradando o processo e aplique rate limit mais restrito se for abuso.
+5. Confirme recuperação no painel e nos thresholds do k6 smoke em staging.
+
+## CommerceApiDown
+
+**Significado**: o Prometheus não consegue fazer scrape de uma instância por
+2 minutos.
+
+1. `kubectl -n commerce get pods -l app.kubernetes.io/name=commerce-api` e
+   `kubectl -n commerce describe pod <pod>` — veja eventos, OOMKilled,
+   CrashLoopBackOff, readiness e imagem.
+2. Verifique se o Pod está pronto e se `/health/ready` responde localmente:
+   `kubectl -n commerce port-forward svc/commerce-api 8000:80`.
+3. Cheque `NetworkPolicy` (porta 8000 para o namespace `observability`),
+   `ServiceMonitor`/anotações de scrape e se o Prometheus está saudável.
+4. Se apenas uma réplica caiu, remova o pod para recriação; se todas caíram,
+   valide segredos/ConfigMap e faça rollback da última mudança.
+5. Em caso de indisponibilidade total do Postgres, priorize restaurar o banco
+   (ver [`BACKUP.md`](BACKUP.md)) antes de reiniciar a API em loop.
+
+## CommerceApiHigh5xxRate
+
+**Significado**: mais de 1% das requisições retornam 5xx por 5 minutos.
+
+1. Acesse os logs JSON da API e filtre `level=error`/`exception` no Loki; use o
+   `trace_id` para abrir o trace no Tempo e localizar o span de SQL/HTTP.
+2. Verifique se o erro é `DATABASE_UNAVAILABLE`, `PAYMENT_PROVIDER_ERROR`,
+   `RATE_LIMIT_UNAVAILABLE` (Redis fora em rota sensível) ou exceção não
+   tratada.
+3. Se começou após deploy, rollback; se for dependência externa, verifique
+   circuit breaker/timeout e acione o provedor.
+4. Confirme que erros 5xx estão caindo e que o alerta de burn rate normalizou.
+5. Abra postmortem se o impacto durou mais de 5 minutos ou atingiu checkout.
+
+## CommerceApiLatencyP95High
+
+**Significado**: p95 acima de 1 s por 10 minutos (alerta operacional anterior
+ao SLO de 500 ms).
+
+1. Compare rotas lentas em `HTTP requests by status`/`Latency` e verifique
+   pool de banco e CPU dos pods.
+2. Procure picos de checkout (locks de estoque/cupom), login (Argon2 sob carga)
+   ou exportação OTel bloqueada; revise `OTEL_EXPORTER_TIMEOUT_SECONDS`.
+3. Verifique volume de requisições e `429`/`FORWARDED_ALLOW_IPS` (um IP de
+   ingress mal configurado faz todos compartilharem o mesmo bucket).
+4. Escale horizontalmente ou ajuste recursos/limites; se persistir, abra
+   investigação de query lenta e índices.
+
+## CommerceApiDBPoolSaturated
+
+**Significado**: conexões `checked_out` acima de 80% do tamanho do pool por
+10 minutos.
+
+1. Compare `commerce_db_pool_connections{state=...}` por pod e o número de
+   réplicas; confira `max_connections` do Postgres.
+2. Procure queries lentas ou locks prolongados:
+   `SELECT pid, state, wait_event_type, wait_event, query FROM pg_stat_activity WHERE datname='commerce';`
+3. Verifique se há migração/backup ou pico de checkout; reduza tráfego via
+   rate limit/feature flag se necessário.
+4. Em produção com PgBouncer, valide `DEFAULT_POOL_SIZE`/pool mode e se a
+   `DATABASE_URL` aponta para `pgbouncer:6432`.
+5. Ajuste `DB_POOL_SIZE`/`DB_MAX_OVERFLOW` com cautela (pods × pool deve ficar
+   abaixo de `max_connections`) e reinicie o rollout.
+
+## CommerceApiDBPoolOverflow
+
+**Significado**: há conexões de overflow em uso (pool primário esgotado) por
+10 minutos.
+
+1. Confirme se é tráfego real acima da capacidade ou vazamento de conexão
+   (sessões abertas além do UoW).
+2. Verifique queries lentas e tempo de checkout; se for pico, escale ou ative
+   PgBouncer.
+3. Aplicar o mesmo procedimento de `CommerceApiDBPoolSaturated` para alinhar
+   `DB_POOL_SIZE`, `DB_MAX_OVERFLOW` e `max_connections`.
+
+## CommerceApiCheckoutFailureRate
+
+**Significado**: mais de 20% das tentativas de checkout falham (excluindo
+`success`) por 10 minutos.
+
+1. No painel `Checkout outcomes`, veja a distribuição de `result` (ex.:
+   `out_of_stock`, `payment_provider_error`, `cart_empty`, `coupon_*`,
+   `rate_limited`).
+2. Se predominar `payment_provider_error`, verifique status/latência do
+   provedor e logs `payment_provider_timeout`/`circuit_breaker`.
+3. Se predominar `out_of_stock`, valide estoque e possível corrida de compras;
+   se `rate_limited`, verifique se um IP/proxy compartilha bucket ou se é abuso.
+4. Se o erro surgiu após deploy, faça rollback e valide o fluxo de checkout em
+   staging/load-smoke.
+5. Confirme que `commerce_checkout_attempts_total{result="success"}` voltou a
+   crescer e que não há pedidos presos em `pending_payment` inesperados.
+
+## CommerceApiWebhookFailures
+
+**Significado**: webhooks de pagamento rejeitados por assinatura inválida,
+payload inválido, provedor desconhecido ou erro de provedor.
+
+1. Identifique `provider` e `result` no alerta e nos logs
+   (`payment_webhook_rejected`, `invalid_signature`, `payment_provider_error`).
+2. Valide se `PAYMENT_WEBHOOK_SECRET` do Secret confere com o configurado no
+   provedor e se o ingress preserva o corpo bruto/headers de assinatura.
+3. Se for assinatura inválida generalizada, trate como possível ataque ou
+   rotação de segredo e restrinja por IP do provedor no ingress/WAF.
+4. Se for erro de provedor/timeout, verifique disponibilidade do provedor e
+   reprocessamento de eventos (a deduplicação por `(provider, event_id)` é
+   idempotente; reentregas seguras).
+5. Para eventos válidos não aplicados, verifique `payment_events` e pedidos em
+   `pending_payment`; siga `CommerceApiNoPaidOrders` se necessário.
+
+## CommerceApiOutboxDeadLetters
+
+**Significado**: mensagens do outbox esgotaram tentativas (`status=failed`).
+
+1. Liste via API admin (requer MFA se `ADMIN_MFA_REQUIRED=true`):
+   `GET /api/v1/admin/outbox/dead-letters` e inspecione `topic`, `attempts`,
+   `last_error`.
+2. Verifique a causa comum: SMTP fora/credenciais, circuit breaker aberto,
+   endereço rejeitado ou template inválido. Em produção `EMAIL_BACKEND=smtp`
+   com `SMTP_HOST` obrigatório.
+3. Corrija a causa (ex.: segredo SMTP, liberar egress porta 587/1025), depois
+   reprocesse:
+   `POST /api/v1/admin/outbox/dead-letters/{id}/retry`.
+   O retry zera `attempts` e devolve a mensagem para `pending`; o worker a
+   reivindica no próximo poll.
+4. Se o volume for grande, avalie o impacto (e-mails de verificação/reset
+   atrasados) e comunique o suporte; monitore `commerce_outbox_messages_total`.
+5. Em caso de SMTP instável recorrente, valide throttle/timeout e o circuit
+   breaker (`CIRCUIT_BREAKER_FAILURE_THRESHOLD`, `CIRCUIT_BREAKER_RECOVERY_SECONDS`).
+
+## CommerceApiMigrationFailed
+
+**Significado**: o Job de migração (`commerce-api-migrate`) falhou.
+
+1. Leia os logs do Job:
+   `kubectl -n commerce logs job/commerce-api-migrate --tail=200`.
+2. Causas comuns: `DATABASE_URL` inválido/segredo ausente, Postgres ainda não
+   pronto, migração com lock longo, ou conflito de schema.
+3. Se o deploy já aplicou a nova versão da API, faça rollback do rollout e do
+   commit de promoção; **não** rode `alembic downgrade` sem backup verificado e
+   janela ([`CHANGE_MANAGEMENT.md`](CHANGE_MANAGEMENT.md)).
+4. Corrija a migração seguindo expand/contract e valide localmente com
+   `alembic upgrade head && alembic check` em banco limpo.
+5. Recrie o Job (`kubectl -n commerce delete job commerce-api-migrate`) e
+   reaplique o overlay; confirme `kubectl wait --for=condition=complete`.
+
+## CommerceApiNoPaidOrders
+
+**Significado**: existem pedidos criados na última hora, mas nenhum
+`commerce_orders_paid_total` incrementou.
+
+1. Verifique se o provedor de pagamento está configurado e saudável
+   (`GET /api/v1/payments/providers`) e se os webhooks chegam ao ingress
+   (logs de acesso/`commerce_payment_webhooks_total`).
+2. Cheque `PAYMENT_WEBHOOK_SECRET` e, se `CommerceApiWebhookFailures` estiver
+   ativo, trate-o primeiro.
+3. Inspecione pedidos recentes e `payment_events`:
+   `SELECT status, count(*) FROM orders GROUP BY status;`
+   e eventos `ignored`/`orphan` nos logs (`webhook_order_not_found`).
+4. Se o provedor estiver fora, comunique o status; para `fake`, valide o
+   endpoint de webhook e a assinatura.
+5. Após corrigir, reexecute o smoke de checkout em staging (k6 smoke e testes
+   de pedidos) antes de encerrar o incidente.

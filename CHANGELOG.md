@@ -1,0 +1,70 @@
+# Changelog
+
+Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
+e versionamento semântico para a API (`/api/v1` permanece compatível; quebras
+exigem `/api/v2`).
+
+## [Unreleased]
+
+### Segurança
+
+- Rate limit abrangente: geral 300/60s por IP (fail-open), checkout 20/60s por
+  usuário, webhooks 120/60s por IP, MFA 10/60s por usuário; rotas sensíveis
+  (auth/MFA/checkout) falham fechado com 503 `RATE_LIMIT_UNAVAILABLE` e
+  `Retry-After: 1` quando o Redis está indisponível.
+- Rotação de chaves JWT com `JWT_KEYS`/`JWT_ACTIVE_KID` e header `kid`;
+  tokens antigos sem `kid` continuam válidos com `SECRET_KEY`.
+- MFA TOTP (RFC 6238) com setup/habilitação/desabilitação; login com `otp` e
+  `ADMIN_MFA_REQUIRED` bloqueando admins sem MFA (`403 MFA_REQUIRED`).
+- Captcha opcional (Cloudflare Turnstile/hCaptcha) em cadastro e login.
+- Exclusão/anonimização de conta (`DELETE /api/v1/users/me`) com confirmação
+  de senha, revogação de sessões e preservação de pedidos para obrigações
+  fiscais.
+- Auditoria administrativa (`audit_logs`) e endpoints
+  `GET /api/v1/admin/audit-logs`; mutações de catálogo/cupom/pedido, retry de
+  dead-letter e exclusão de conta são registradas.
+- `FORWARDED_ALLOW_IPS` base restrito a faixas privadas (overlay local mantém
+  `"*"`).
+
+### Operação e resiliência
+
+- DLQ administrativa: `GET /api/v1/admin/outbox/dead-letters` e
+  `POST /api/v1/admin/outbox/dead-letters/{id}/retry` (com auditoria).
+- Circuit breaker e timeout configurável para SMTP
+  (`SMTP_TIMEOUT_SECONDS`, `CIRCUIT_BREAKER_FAILURE_THRESHOLD`,
+  `CIRCUIT_BREAKER_RECOVERY_SECONDS`).
+- Spans OTel anotados com `enduser.id`, `enduser.role`, `order.id`,
+  `order.number`, `payment.provider` e `payment.event_type`.
+- Feature flags por ambiente via `FEATURE_FLAGS` (`app/core/features.py`).
+- Snapshot OpenAPI versionado (`docs/openapi.json`, `make openapi`) e gate de
+  quebra de contrato com `oasdiff` em PRs.
+- Regras Prometheus com SLO multi-janela (burn rate), `runbook_url` em todos os
+  alertas e renderização local verificada no CI; dashboard Grafana com 13
+  painéis; overlay de observabilidade de produção com PVCs/retenção.
+- PgBouncer no overlay de produção; NetworkPolicies liberam 6432.
+- Workflows `restore-drill` (dump/restore semanal) e `load-smoke` (k6 com
+  thresholds SLO), além de SAST (Bandit/Semgrep) e DAST (ZAP baseline) no CI.
+
+### Infraestrutura e entrega
+
+- Overlay `staging`; exemplos de External Secrets, cert-manager, Kyverno
+  (verificação cosign/registries), CloudNativePG e Alertmanager de produção.
+- `deploy/gitops/application-staging.yaml`; workflow de promoção
+  (`.github/workflows/deploy.yml`) com verificação cosign, pin de imagem,
+  espera do Argo CD e revert automático em falha; `CODEOWNERS`.
+- Documentação: SLO, runbooks, governança de API, catálogo de erros, resposta a
+  incidentes, gestão de mudanças, ADRs e entrega/rollback.
+
+### Adiado / fora de escopo
+
+- P0.1: adapter de gateway de pagamento real e fluxo de reembolso/`REFUNDED`
+  (o provider `fake` permanece como referência).
+- API keys B2B, webhooks de saída assinados e headers automáticos
+  `Deprecation`/`Sunset` (política documentada em `docs/API_GOVERNANCE.md`).
+
+## [0.1.0]
+
+- API FastAPI de e-commerce com autenticação JWT/refresh rotativo, catálogo,
+  carrinho, cupons, pedidos, pagamento `fake` com webhooks HMAC idempotentes,
+  outbox transacional, stack local completa em Kubernetes (observabilidade,
+  ingress, backup pgBackRest, GitOps) e testes de carga k6.

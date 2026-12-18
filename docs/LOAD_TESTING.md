@@ -18,6 +18,7 @@ leitura. Ele repassa as variáveis dos cenários (`BASE_URL`, `HOST_HEADER`,
 | Checkout quente | `load/scenarios/checkout-hot.js` | Muitos usuários adicionando ao carrinho e fechando pedidos no mesmo produto/cupom | zero falhas de checkout, `stock >= 0`, estoque decrementado, cupom dentro de `max_uses`, pedido p95 < 1,5 s e p99 < 3 s |
 | Corrida de checkout | `load/scenarios/checkout-race.js` | N usuários com carrinhos prontos disputando 1 unidade de estoque e 1 uso de cupom | exatamente 1 sucesso, N-1 conflitos esperados (`INSUFFICIENT_STOCK` 409 ou `COUPON_EXHAUSTED` 422), zero 5xx, estoque final 0 e cupom usado 1 vez |
 | Webhooks duplicados | `load/scenarios/webhooks-concurrent.js` | N entregas concorrentes do mesmo `payment.succeeded` assinado com HMAC | exatamente 1 `processed`, N-1 `ignored (duplicate event)`, zero inesperados, pedido `paid` com `paid_at` e estoque decrementado uma única vez |
+| Smoke SLO | `load/scenarios/smoke.js` | Health, catálogo e listagem de produtos com 2 VUs | checks > 99%, falhas HTTP < 1%, p95 < 500 ms, p99 < 1 s |
 
 Cada execução cria produto/cupom próprios com um `RUN_ID` único (ou gerado a
 partir do timestamp), limpa os carrinhos dos usuários de carga no `setup` e
@@ -110,6 +111,9 @@ VUS=1 DURATION=2s ./load/run.sh scenarios/login.js
 ./load/run.sh scenarios/checkout-hot.js
 ./load/run.sh scenarios/checkout-race.js
 WEBHOOK_SECRET="$WEBHOOK_SECRET" ./load/run.sh scenarios/webhooks-concurrent.js
+
+# smoke com thresholds de SLO (não requer seed de usuários)
+make load-smoke
 ```
 
 Via Makefile:
@@ -119,6 +123,7 @@ make load-login
 make load-checkout-hot
 make load-checkout-race
 WEBHOOK_SECRET="$WEBHOOK_SECRET" make load-webhooks
+make load-smoke
 WEBHOOK_SECRET="$WEBHOOK_SECRET" make load-all
 ```
 

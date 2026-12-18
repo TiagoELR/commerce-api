@@ -34,6 +34,11 @@ SENTRY_TRACES_SAMPLE_RATE=0.0
   permite pular do Grafana/Loki para o trace no backend OTLP. Em `staging` e
   `production` o renderer é JSON (consumido pelo Promtail/Loki); `local` e
   `test` usam console para leitura humana.
+- Spans recebem atributos de domínio via `annotate_current_span`
+  (`app/core/observability.py`): `enduser.id`/`enduser.role` em requisições
+  autenticadas, `order.id`/`order.number`/`order.total`/`order.currency` e
+  `payment.provider` no checkout, e `order.*`/`payment.event_type` nos webhooks.
+  Assim é possível filtrar traces por usuário/pedido sem criar traces extras.
 
 ## Métricas
 
@@ -141,21 +146,39 @@ Detalhes de fiação:
   `observability` nas portas `8000`/`9100` e egress SMTP para o namespace
   `mail` na porta `1025`.
 - **Persistência**: a stack local usa `emptyDir` para Prometheus, Tempo, Loki
-  e Grafana (dados efêmeros entre restarts de pod); em produção use volumes
-  persistentes ou backends gerenciados. No Tempo local o compactor fica
-  desabilitado (evita disputa de flush/compaction no Docker Desktop; os blocos
-  ficam retidos enquanto o pod existir) e o Loki usa retenção de 72 h.
+  e Grafana (dados efêmeros entre restarts de pod); o overlay
+  `deploy/k8s/platform/overlays/observability-production` substitui por PVCs e
+  estende a retenção do Prometheus para 15 dias (os PVCs não fixam
+  `storageClassName`, use o default do cluster ou ajuste). Em produção externa,
+  use backends gerenciados. No Tempo local o compactor fica desabilitado (evita
+  disputa de flush/compaction no Docker Desktop; os blocos ficam retidos
+  enquanto o pod existir) e o Loki usa retenção de 72 h.
 
-## Alertas e dashboard
+## Alertas, SLOs e dashboard
 
-- `deploy/observability/prometheus-rules.yaml`: `PrometheusRule` com alertas de
-  indisponibilidade, 5xx, p95, saturação do pool, falha de checkout, webhooks
-  rejeitados, outbox em dead-letter, falha do Job de migração
-  (`kube-state-metrics`) e “pedidos criados sem nenhum pago”. O alerta de
-  migração exige `kube-state-metrics` no cluster e o label `job` correspondente.
-- `deploy/observability/grafana-dashboard.json`: dashboard com taxa por status,
-  erro 5xx, latência, checkout, pedidos, pool e webhooks. Importe no Grafana e
-  selecione a datasource Prometheus.
+- `deploy/observability/prometheus-rules.yaml`: `PrometheusRule` com:
+  - **SLO**: recording rules de disponibilidade (5m/1h/6h), p95 e burn rate,
+    alertas multi-janela `CommerceApiSLOFastBurn` (14,4x), `SLOSlowBurn` (6x) e
+    `SLOLatencyBreach` (> 500 ms p95); metas e política de orçamento em
+    [`SLO.md`](SLO.md);
+  - **Disponibilidade/dependências/negócio**: `CommerceApiDown`,
+    `High5xxRate`, `LatencyP95High`, `DBPoolSaturated`, `DBPoolOverflow`,
+    `CheckoutFailureRate`, `WebhookFailures`, `OutboxDeadLetters`,
+    `MigrationFailed` (`kube-state-metrics`) e `NoPaidOrders`;
+  - todos os alertas incluem `runbook_url` apontando para âncoras de
+    [`RUNBOOKS.md`](RUNBOOKS.md).
+- `deploy/observability/prometheus-rules-local.yaml` é derivado do CRD por
+  `scripts/render_prometheus_rules.py` (`make observability-rules`) e o CI
+  verifica que está atualizado.
+- `deploy/observability/grafana-dashboard.json`: 13 painéis — taxa por status,
+  erro 5xx, latência, checkout, pedidos, pool, webhooks, disponibilidade SLO
+  1h, burn rate 1h, p95 SLO, taxa de falha de checkout, auth por resultado e
+  outbox por tópico/resultado. Importe no Grafana e selecione a datasource
+  Prometheus.
+- O Alertmanager local envia tudo ao Mailpit; em produção use rotas por
+  severidade (crítico para PagerDuty/Slack/e-mail com `repeat_interval` menor)
+  conforme `deploy/k8s/examples/alertmanager-production.yaml`, com
+  `inhibit_rules` para suprimir warnings quando houver crítico do mesmo alerta.
 
 Ajuste o label `release` do `PrometheusRule` ao seletor do seu
 kube-prometheus-stack.
@@ -202,6 +225,9 @@ curl -fsS localhost:8025/api/v1/messages | jq '.total, .messages[0].Subject'
 curl -fsS -X POST localhost:9093/api/v2/alerts -H 'Content-Type: application/json' \
   -d '[{"labels":{"alertname":"MailpitTest","namespace":"commerce","severity":"warning"}}]'
 curl -fsS localhost:8025/api/v1/messages | jq -r '.messages[].Subject' | head
+
+# SLO recording rules carregadas
+curl -fsS localhost:9090/api/v1/rules | jq -r '.data.groups[].rules[] | select(.type=="recording") | .name'
 ```
 
 Fluxo de correlação validado no cluster local: requisição autenticada/pública

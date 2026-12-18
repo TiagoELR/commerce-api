@@ -1,25 +1,25 @@
 # Commerce API
 
 API REST de e-commerce em **FastAPI**, assíncrona, preparada para produção em
-Kubernetes. Autenticação completa (Argon2id, JWT access + refresh com rotação e
-detecção de reuso), catálogo, estoque, carrinho, cupons, pedidos, pagamentos
-plugáveis e webhooks idempotentes.
+Kubernetes. Autenticação completa (Argon2id, JWT access com rotação de chaves +
+refresh com rotação e detecção de reuso, MFA TOTP, captcha opcional), catálogo,
+estoque, carrinho, cupons, pedidos, pagamentos plugáveis e webhooks idempotentes.
 
 ## Stack
 
 | Camada | Tecnologia |
 |---|---|
 | HTTP | FastAPI + Uvicorn |
-| Dados | PostgreSQL 16 + SQLAlchemy 2 (async) + asyncpg |
+| Dados | PostgreSQL 16 + SQLAlchemy 2 (async) + asyncpg (PgBouncer em produção) |
 | Migrações | Alembic |
 | Cache/rate limit | Redis 7 |
-| Auth | Argon2id, JWT HS256, refresh tokens opacos com hash SHA-256 |
-| Observabilidade | structlog (JSON + trace_id), Prometheus (HTTP/negócio/pool), OpenTelemetry (OTLP), Sentry |
+| Auth | Argon2id, JWT HS256/HS512 com `kid`/`JWT_KEYS`, refresh tokens opacos com hash SHA-256, MFA TOTP (RFC 6238), captcha opcional (Turnstile/hCaptcha) |
+| Observabilidade | structlog (JSON + trace_id), Prometheus (HTTP/negócio/pool/SLO), OpenTelemetry (OTLP), Sentry opcional, Grafana/Loki/Tempo/Alertmanager |
 | Stack local completa | ingress-nginx, metrics-server, Prometheus, Alertmanager, Grafana, kube-state-metrics, OTel Collector, Tempo, Loki, Promtail, Mailpit |
-| Assincronia | Outbox transacional + worker com retry/backoff + CronJob de retenção |
+| Assincronia | Outbox transacional + worker com retry/backoff + DLQ administrativa + CronJob de retenção |
 | Testes | pytest + pytest-asyncio + httpx + fakeredis |
 | Carga | k6 (Apache-2.0) via binário local ou imagem oficial Docker |
-| Deploy | Docker multi-stage, Kubernetes (Kustomize + plataforma local), GitHub Actions |
+| Deploy | Docker multi-stage, Kubernetes (Kustomize staging/produção + cluster local), Argo CD, GitHub Actions com cosign/SBOM/SAST/DAST |
 
 ## Estrutura
 
@@ -41,12 +41,13 @@ deploy/k8s/     manifests base + overlays (API, worker, Postgres local)
 deploy/k8s/platform/ plataforma local completa (ingress-nginx, metrics-server,
                     observability, Mailpit) em workloads separados
 deploy/k8s/backup/ pgBackRest (config, CronJobs, overlay POSIX local e S3)
-deploy/gitops/  AppProject + Application do Argo CD
-deploy/observability/ regras de alerta Prometheus + dashboard Grafana
+deploy/gitops/  AppProject + Applications (staging/produção) do Argo CD
+deploy/k8s/examples/ exemplos External Secrets, cert-manager, Kyverno, CloudNativePG, Alertmanager e PgBouncer
+deploy/observability/ regras Prometheus/SLO + dashboard Grafana (13 painéis)
 deploy/postgres/ imagem local postgres:16 + pgBackRest
-scripts/        bootstrap do cluster local, seed de carga e drill de restore
-load/           cenários k6 e wrapper Docker (lib, login, checkout, webhooks)
-docs/           arquitetura, segurança, observabilidade, backup, GitOps, carga e implantação
+scripts/        bootstrap do cluster local, seed de carga, dump OpenAPI, regras e drills de restore
+load/           cenários k6 e wrapper Docker (lib, login, checkout, webhooks, smoke)
+docs/           arquitetura, segurança, SLO/runbooks, API, erros, incidentes, mudanças, backup, GitOps, carga, implantação e ADRs
 ```
 
 ## Rodando localmente
@@ -104,17 +105,21 @@ make test        # ou: uv run pytest -q
 make cov         # cobertura com gate de 70%
 ```
 
-Cobertura atual (139 testes, ~97% de cobertura de branches): fluxo de
-cadastro/verificação/reenvio/login, rotação e reuso de refresh, logout com
-denylist, reset de senha, perfil, RBAC, CRUD de catálogo/cupons, endereços,
+Cobertura atual (163 testes, ~97% de cobertura de branches): fluxo de
+cadastro/verificação/reenvio/login, rotação e reuso de refresh, rotação de
+chaves JWT (`kid`), logout com denylist, reset de senha, perfil, MFA
+TOTP/setup/login/disable e exigência para admin, captcha, exclusão/anonimização
+LGPD, RBAC, auditoria administrativa, CRUD de catálogo/cupons, endereços,
 carrinho, checkout com cupom, baixa/restauração de estoque, webhook assinado,
 idempotência de checkout, testes de concorrência (overselling, `max_uses`,
 webhooks duplicados, corrida cancelamento x pagamento, criação de carrinho e
-rotação de refresh), health check degradado (Postgres/Redis), validação de
-configuração de produção, headers de segurança/HSTS e docs ocultos em produção,
-entrega de e-mail (console, SMTP com starttls/login e links), bootstrap de
-observabilidade (OTLP, Sentry, tracing e shutdown), CLI administrativa, worker
-do outbox e payloads inválidos no outbox.
+rotação de refresh), rate limit fail-open/fail-closed e por usuário, health
+check degradado (Postgres/Redis), validação de configuração de produção,
+headers de segurança/HSTS e docs ocultos em produção, entrega de e-mail
+(console, SMTP com starttls/login e links), circuit breaker/timeout SMTP,
+bootstrap de observabilidade (OTLP, Sentry, tracing e shutdown), feature flags,
+snapshot OpenAPI, CLI administrativa, worker do outbox, dead-letter retry e
+payloads inválidos no outbox.
 
 ## Testes de carga
 
@@ -130,6 +135,7 @@ make load-login
 make load-checkout-hot
 make load-checkout-race
 WEBHOOK_SECRET="<secret>" make load-webhooks
+make load-smoke     # smoke com thresholds de SLO (não exige seed)
 ```
 
 Detalhes de parâmetros, isolamento de rate limit, thresholds, resultados
@@ -140,7 +146,8 @@ locais e troubleshooting em [docs/LOAD_TESTING.md](docs/LOAD_TESTING.md).
 | Método | Rota | Descrição |
 |---|---|---|
 | POST | `/api/v1/auth/register` | Cadastro (envia verificação) |
-| POST | `/api/v1/auth/login` | Login (exige e-mail verificado) |
+| POST | `/api/v1/auth/login` | Login (exige e-mail verificado; `otp` se MFA ativo) |
+| POST | `/api/v1/auth/mfa/setup` · `/mfa/enable` · `/mfa/disable` | Configura MFA TOTP |
 | POST | `/api/v1/auth/verify-email` | Verifica e-mail |
 | POST | `/api/v1/auth/resend-verification` | Reenvia verificação (resposta neutra) |
 | POST | `/api/v1/auth/refresh` | Rotação do refresh token |
@@ -148,6 +155,7 @@ locais e troubleshooting em [docs/LOAD_TESTING.md](docs/LOAD_TESTING.md).
 | POST | `/api/v1/auth/forgot-password` | Solicita reset (resposta neutra) |
 | POST | `/api/v1/auth/reset-password` | Redefine senha |
 | GET | `/api/v1/users/me` | Perfil autenticado |
+| DELETE | `/api/v1/users/me` | Anonimiza/exclui conta (senha obrigatória) |
 | GET | `/api/v1/products` | Catálogo com busca/paginação |
 | GET | `/api/v1/cart` | Carrinho atual |
 | POST | `/api/v1/cart/items` | Adiciona item |
@@ -155,7 +163,15 @@ locais e troubleshooting em [docs/LOAD_TESTING.md](docs/LOAD_TESTING.md).
 | GET | `/api/v1/payments/providers` | Provedores e capacidades (Pix/refund) |
 | POST | `/api/v1/webhooks/payments/{provider}` | Webhook assinado |
 | GET | `/api/v1/admin/orders` | Listagem administrativa |
+| GET | `/api/v1/admin/audit-logs` | Trilha de auditoria administrativa |
+| GET | `/api/v1/admin/outbox/dead-letters` | Lista mensagens em dead-letter |
+| POST | `/api/v1/admin/outbox/dead-letters/{id}/retry` | Reprocessa dead-letter |
 | GET | `/health/live` · `/health/ready` | Probes |
+
+Contrato completo e determinístico em [`docs/openapi.json`](docs/openapi.json)
+(`make openapi`). [`docs/API_GOVERNANCE.md`](docs/API_GOVERNANCE.md) define
+versionamento, depreciação e o gate de mudanças quebradas (`oasdiff`). Catálogo
+de erros em [`docs/ERRORS.md`](docs/ERRORS.md).
 
 Erros seguem **RFC 9457** (`application/problem+json`) com `code`, `request_id`
 e, em validação, a lista `errors`.
@@ -174,11 +190,19 @@ e, em validação, a lista `errors`.
   e registro por plugin (`app/payments/registry.py`). O provider `fake` assina
   webhooks com HMAC-SHA256 e serve de referência; um gateway real entra sem
   alterar o serviço de pedidos.
-- **Falha aberta controlada**: indisponibilidade do Redis degrada rate limit e
-  denylist, mas não derruba a API; o Postgres é dependência dura.
+- **Rate limit e falha controlada**: throttle geral/webhooks e denylist falham
+  abertos; login/cadastro/recuperação/MFA/checkout falham fechados (`503
+  RATE_LIMIT_UNAVAILABLE`) se o Redis cair. Checkout é limitado por usuário;
+  o Postgres permanece dependência dura.
+- **Rotação de chaves JWT**: `JWT_KEYS`/`JWT_ACTIVE_KID` assinam com `kid` e
+  aceitam chaves antigas durante a janela de rotação.
+- **MFA/captcha/auditoria**: TOTP sem dependências extras; admins podem exigir
+  MFA (`ADMIN_MFA_REQUIRED`); mutações administrativas, DLQ e exclusão de conta
+  vão para `audit_logs`.
 - **Efeitos assíncronos confiáveis**: e-mails são gravados no outbox na mesma
   transação do cadastro/reset e entregues por um worker com retry exponencial,
-  dead-letter e `FOR UPDATE SKIP LOCKED` (várias réplicas sem duplicidade).
+  dead-letter administrável e `FOR UPDATE SKIP LOCKED` (várias réplicas sem
+  duplicidade). Falhas de SMTP abrem circuit breaker após N erros.
 
 ## Assincronia e retenção
 
@@ -237,14 +261,20 @@ do stanza (`PostSync`).
 
 ## Documentação
 
-- [Arquitetura](docs/ARCHITECTURE.md)
+- [Arquitetura](docs/ARCHITECTURE.md) e [ADRs](docs/adr/README.md)
 - [Plano de implantação](docs/DEPLOYMENT.md) (inclui deploy local em Kubernetes)
+- [Entrega, promoção e rollback](docs/DELIVERY.md)
+- [Gestão de mudanças e releases](docs/CHANGE_MANAGEMENT.md)
 - [Backup e recuperação](docs/BACKUP.md)
 - [GitOps com Argo CD](docs/GITOPS.md)
 - [Segurança](docs/SECURITY.md)
-- [Observabilidade](docs/OBSERVABILITY.md)
+- [Observabilidade](docs/OBSERVABILITY.md) e [SLOs](docs/SLO.md)
+- [Runbooks de alertas](docs/RUNBOOKS.md)
+- [Resposta a incidentes](docs/INCIDENT_RESPONSE.md)
+- [Governança da API](docs/API_GOVERNANCE.md) e [catálogo de erros](docs/ERRORS.md)
 - [Pagamentos](docs/PAYMENTS.md)
 - [Testes de carga](docs/LOAD_TESTING.md)
+- [Changelog](CHANGELOG.md)
 
 ## Licença
 

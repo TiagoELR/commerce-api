@@ -1,0 +1,114 @@
+# Catálogo de erros
+
+Todas as respostas de erro da API seguem **RFC 9457**
+(`Content-Type: application/problem+json`). Exceções não tratadas viram 500 sem
+stack trace; logs correlacionam pelo `request_id` e `trace_id`.
+
+## Formato
+
+```json
+{
+  "type": "https://errors.commerce.local/rate_limited",
+  "title": "Rate Limited",
+  "status": 429,
+  "detail": "Too many requests, try again later",
+  "code": "RATE_LIMITED",
+  "instance": "/api/v1/auth/login",
+  "request_id": "b9f5c7c2-...",
+  "errors": [
+    {"loc": ["body", "email"], "msg": "value is not a valid email address", "type": "value_error"}
+  ]
+}
+```
+
+- `code`: identificador estável para clientes (não traduza nem compare apenas
+  `title`/`detail`).
+- `request_id`: eco do header `X-Request-ID`/gerado pelo servidor; use ao abrir
+  suporte.
+- `errors`: presente apenas em validação (`422 VALIDATION_ERROR`).
+- `WWW-Authenticate: Bearer` acompanha erros 401.
+- `Retry-After` acompanha 429 e 503 de rate limit indisponível.
+
+## Códigos por categoria
+
+### Autenticação, sessão e autorização
+
+| HTTP | `code` | Quando |
+|---|---|---|
+| 401 | `UNAUTHORIZED` / `NOT_AUTHENTICATED` | Token ausente ou inválido |
+| 401 | `INVALID_TOKEN` | JWT malformado/assinatura inválida/expirado (`kid` desconhecido) |
+| 401 | `INVALID_CREDENTIALS` | Login com e-mail/senha errados ou senha de confirmação inválida |
+| 401 | `INVALID_REFRESH_TOKEN` / `TOKEN_REVOKED` / `REFRESH_TOKEN_EXPIRED` / `REFRESH_TOKEN_REUSED` | Fluxo de refresh/logout; reuso revoga a família |
+| 401 | `INVALID_MFA_CODE` | Login com MFA ativo e `otp` ausente/errado |
+| 401 | `INVALID_SIGNATURE` | Assinatura HMAC de webhook inválida |
+| 403 | `FORBIDDEN` / `ADMIN_REQUIRED` | RBAC insuficiente |
+| 403 | `MFA_REQUIRED` | Admin com `ADMIN_MFA_REQUIRED=true` sem MFA habilitado |
+| 403 | `ACCOUNT_DISABLED` | Conta desativada/excluída |
+| 403 | `EMAIL_NOT_VERIFIED` | Login antes da verificação de e-mail |
+| 409 | `EMAIL_ALREADY_REGISTERED` | Cadastro duplicado |
+
+### MFA, captcha e exclusão de conta
+
+| HTTP | `code` | Quando |
+|---|---|---|
+| 400 | `INVALID_MFA_CODE` | `POST /auth/mfa/enable|disable` com código TOTP inválido |
+| 409 | `MFA_NOT_CONFIGURED` | `enable` antes de `mfa/setup` |
+| 409 | `MFA_NOT_ENABLED` | `disable` sem MFA ativo |
+| 400 | `CAPTCHA_REQUIRED` | `CAPTCHA_PROVIDER` ativo e token ausente |
+| 400 | `CAPTCHA_FAILED` | Token rejeitado pelo provedor (Turnstile/hCaptcha) |
+| 503 | `CAPTCHA_UNAVAILABLE` | Falha de rede/timeout ao verificar captcha |
+| 400/401 | `VALIDATION_ERROR` / `INVALID_CREDENTIALS` | `DELETE /users/me` exige senha; validação de payload vs senha incorreta |
+
+`DELETE /users/me` (204) anonimiza e desativa a conta, revoga sessões/tokens,
+limpa endereços/carrinho e registra `account.deleted` na auditoria; o histórico
+de pedidos é preservado para obrigações fiscais.
+
+### Rate limit e disponibilidade
+
+| HTTP | `code` | Quando |
+|---|---|---|
+| 429 | `RATE_LIMITED` | Limite excedido; `Retry-After` informa os segundos |
+| 503 | `RATE_LIMIT_UNAVAILABLE` | Redis indisponível em rota sensível (login/registro/recuperação/MFA/checkout); `Retry-After: 1` |
+| 503 | `DATABASE_UNAVAILABLE` | Falha de banco não tratada |
+| 500 | `INTERNAL_ERROR` | Exceção inesperada (sem detalhes internos) |
+
+Rate limits padrão (configuráveis): geral 300/60s por IP (fail-open); login
+10/60s, cadastro 5/300s, recuperação 5/300s, refresh 30/60s, MFA 10/60s (por
+usuário), checkout 20/60s por usuário — todos fail-closed; webhook 120/60s por
+IP (fail-open, pois o banco deduplica eventos).
+
+### Validação e recursos
+
+| HTTP | `code` | Quando |
+|---|---|---|
+| 422 | `VALIDATION_ERROR` | Pydantic rejeitou payload/query; lista `errors` |
+| 400 | `CART_EMPTY` / `CART_ITEM_NOT_FOUND` | Checkout sem itens ou item inexistente |
+| 400 | `COUPON_INVALID` / `COUPON_EXPIRED` / `COUPON_EXHAUSTED` | Cupom inválido/expirado/esgotado |
+| 400 | `UNKNOWN_OUTBOX_TOPIC` | Retry administrativo de tópico desconhecido |
+| 404 | `PRODUCT_NOT_FOUND` / `CATEGORY_NOT_FOUND` / `ORDER_NOT_FOUND` / `ADDRESS_NOT_FOUND` / `COUPON_NOT_FOUND` | Recurso inexistente (sempre filtrado pelo dono quando aplicável) |
+| 404 | `OUTBOX_MESSAGE_NOT_FOUND` | Dead-letter inexistente |
+| 409 | `PRODUCT_SKU_TAKEN` / `PRODUCT_SLUG_TAKEN` / `CATEGORY_SLUG_TAKEN` / `COUPON_CODE_TAKEN` | Unicidade violada |
+| 409 | `PARENT_CATEGORY_NOT_FOUND` / `INVALID_PARENT` | Hierarquia de categorias inválida |
+| 409 | `OUTBOX_MESSAGE_NOT_FAILED` | Retry de mensagem que não está em `failed` |
+| 409 | `CONFLICT` | Violação de integridade não mapeada |
+| 400/404/409 | transições de pedido | Transição inválida, pedido inexistente ou estado incompatível |
+
+### Pagamentos e webhooks
+
+| HTTP | `code` | Quando |
+|---|---|---|
+| 400 | `PAYMENT_PROVIDER_ERROR` (payload inválido) | Payload de webhook malformado |
+| 400 | `UNSUPPORTED_PAYMENT_OPERATION` | Operação não suportada pelo provedor (ex.: refund sem capacidade) |
+| 401 | `INVALID_SIGNATURE` | HMAC inválido |
+| 404 | `PROVIDER_NOT_FOUND` / provedor desconhecido | Webhook para provider não registrado |
+| 502 | `PAYMENT_PROVIDER_ERROR` | Timeout/falha inesperada ao chamar o provedor no checkout |
+
+## Tratamento pelo cliente
+
+- 400/422: corrija o payload; exiba `errors` quando presente.
+- 401: tente refresh uma vez; se `REFRESH_TOKEN_REUSED`, force novo login.
+- 403 `MFA_REQUIRED`: conclua `/auth/mfa/setup` + `/auth/mfa/enable`.
+- 409: recarregue o recurso antes de repetir.
+- 429/503: respeite `Retry-After` e aplique backoff exponencial com jitter.
+- `X-Request-ID`: envie um ID próprio para correlação ponta a ponta; o servidor
+  propaga/loga o mesmo valor.

@@ -17,13 +17,17 @@
 kubectl create namespace commerce
 kubectl -n commerce create secret generic commerce-api-secrets \
   --from-literal=SECRET_KEY="$(openssl rand -base64 48)" \
+  --from-literal=JWT_KEYS="{\"v1\":\"$(openssl rand -base64 48 | tr -d '\n')\"}" \
   --from-literal=DATABASE_URL="postgresql+asyncpg://user:pass@host:5432/commerce" \
   --from-literal=REDIS_URL="rediss://:pass@host:6379/0" \
   --from-literal=PAYMENT_WEBHOOK_SECRET="$(openssl rand -hex 32)" \
   --from-literal=SMTP_USER="..." \
   --from-literal=SMTP_PASSWORD="..."
-# SMTP_HOST fica no ConfigMap base (ajuste para o provedor real);
-# em produção EMAIL_BACKEND deve ser smtp, senão a API recusa iniciar.
+# Adicione JWT_ACTIVE_KID no ConfigMap/ambiente (padrão v1) e, se usar captcha,
+# CAPTCHA_PROVIDER + CAPTCHA_SECRET. SMTP_HOST fica no ConfigMap base (ajuste
+# para o provedor real); em produção EMAIL_BACKEND deve ser smtp, senão a API
+# recusa iniciar. ADMIN_MFA_REQUIRED=true já vem no patch de produção/staging:
+# crie o admin e habilite MFA (/auth/mfa/setup + /auth/mfa/enable).
 
 # 1.2 Ajuste configmap/ingress/hosts do overlay
 $EDITOR deploy/k8s/base/configmap.yaml
@@ -35,7 +39,13 @@ kubectl kustomize deploy/k8s/overlays/production | kubectl apply --dry-run=serve
 ```
 
 > Em produção use External Secrets/Sealed Secrets/Vault. O arquivo
-> `secret.example.yaml` é apenas referência.
+> `secret.example.yaml` é apenas referência; há exemplos de External Secret,
+> cert-manager, Kyverno (assinatura cosign/registries), CloudNativePG,
+> Alertmanager e segredo do PgBouncer em `deploy/k8s/examples/`. O overlay de
+> produção inclui PgBouncer (`pgbouncer:6432`, requer o Secret
+> `pgbouncer-secrets` e `DATABASE_URL` apontando para ele). O overlay
+> `deploy/k8s/overlays/staging` usa `ENVIRONMENT=staging`, 2 réplicas e
+> `ADMIN_MFA_REQUIRED=true`.
 
 ## 2. Banco e migrações
 
@@ -63,9 +73,13 @@ docker push ghcr.io/your-org/commerce-api:0.1.0
 ```
 
 O CI (`.github/workflows/ci.yml`) roda lint, tipos, migrações, testes com gate de
-cobertura, `pip-audit` e scan do repositório; constrói a imagem, roda Trivy,
-gera SBOM CycloneDX e assina com cosign em `main`/tags. A imagem só é publicada
-depois de passar pelos scans.
+cobertura, `pip-audit`, Bandit/Semgrep, OpenAPI/breaking (`oasdiff`), OWASP ZAP
+baseline, manifestos e scan do repositório; constrói a imagem, roda Trivy, gera
+SBOM CycloneDX e assina com cosign em `main`/tags. A imagem só é publicada
+depois de passar pelos scans. A promoção para staging/produção é feita pelo
+workflow `.github/workflows/deploy.yml` (verifica cosign, fixa a tag no overlay,
+commita e aguarda o Argo CD; ver [`DELIVERY.md`](DELIVERY.md) e
+[`CHANGE_MANAGEMENT.md`](CHANGE_MANAGEMENT.md)).
 
 ## 4. Rollout
 
@@ -107,10 +121,14 @@ Checklist: erro 5xx < 0,1%, p95 < 300 ms, HPA estável, sem restarts, logs JSON
 sem stack traces, fila de webhooks sendo processada e duplicatas ignoradas.
 Outbox: `commerce_outbox_messages_total{result="sent"}` crescendo e nenhum
 `failed` inesperado; `kubectl -n commerce get jobs` mostra a limpeza recente.
-Backup (banco auto-gerenciado): `kubectl -n commerce get cronjob | grep pgbackrest`
-e `pgbackrest info` com `status: ok`; o job `pgbackrest-check` diário sem falhas.
-GitOps: com Argo CD, a Application `commerce-production` sincronizada e o hook
-de migração concluído ([GITOPS.md](GITOPS.md)).
+Dead-letters podem ser inspecionados/reprocessados em
+`/api/v1/admin/outbox/dead-letters`. Backup (banco auto-gerenciado):
+`kubectl -n commerce get cronjob | grep pgbackrest` e `pgbackrest info` com
+`status: ok`; o job `pgbackrest-check` diário sem falhas; workflow semanal
+`restore-drill` verde. GitOps: com Argo CD, a Application
+`commerce-production` sincronizada e o hook de migração concluído
+([GITOPS.md](GITOPS.md)). Load smoke semanal (`load-smoke.yml`) e
+`make load-smoke` dentro dos thresholds de SLO ([LOAD_TESTING.md](LOAD_TESTING.md)).
 
 ## 6. Rollback
 
@@ -124,17 +142,17 @@ de migração concluído ([GITOPS.md](GITOPS.md)).
 
 | Item | Meta |
 |---|---|
-| Disponibilidade | 99,9% |
-| p95 latência | < 300 ms (leitura), < 800 ms (checkout) |
+| Disponibilidade | 99,9% (SLO e orçamento em [`SLO.md`](SLO.md)) |
+| p95 latência | < 300 ms (leitura), < 800 ms (checkout); SLO de alerta 500 ms |
 | RPO / RTO | 1 min (WAL contínuo) / 30 min |
 | Réplicas mínimas | 3 (produção 4) |
-| Pool DB total | pods × (`DB_POOL_SIZE` + `DB_MAX_OVERFLOW`) < `max_connections` |
+| Pool DB total | pods × (`DB_POOL_SIZE` + `DB_MAX_OVERFLOW`) < `max_connections` (ou via PgBouncer) |
 
-Alertas recomendados (implementados em
-`deploy/observability/prometheus-rules.yaml`):
+Alertas implementados em `deploy/observability/prometheus-rules.yaml` (runbooks
+em [`RUNBOOKS.md`](RUNBOOKS.md)):
 
-- `5xx rate > 1%` por 5 min;
-- p95 > 1 s por 10 min;
+- SLO: fast burn 14,4x, slow burn 6x e p95 > 500 ms;
+- `5xx rate > 1%` por 5 min e p95 > 1 s por 10 min;
 - pool de DB > 80% ou overflow em uso;
 - taxa de falha de checkout > 20%;
 - webhooks assinados inválidos/rejeitados;
@@ -143,18 +161,24 @@ Alertas recomendados (implementados em
 - pods indisponíveis/readiness falhando;
 - Job de migração falhando (`kube_job_status_failed` via kube-state-metrics).
 
-Redis indisponível degrada rate limit/denylist de forma controlada (fail-open);
-monitore o Redis com o exporter do seu provedor e alerte quando o readiness
-`GET /health/ready` retornar 503.
+Redis indisponível degrada throttle geral/webhooks (fail-open) e **bloqueia**
+auth/MFA/checkout com 503 `RATE_LIMIT_UNAVAILABLE` (fail-closed); monitore o
+Redis com o exporter do seu provedor e alerte quando `GET /health/ready`
+retornar 503.
 
-Tracing (OTLP), Sentry, métricas de negócio e correlação de logs estão
-detalhados em [`OBSERVABILITY.md`](OBSERVABILITY.md).
+Tracing (OTLP), Sentry, métricas de negócio, SLOs e correlação de logs estão
+detalhados em [`OBSERVABILITY.md`](OBSERVABILITY.md) e [`SLO.md`](SLO.md).
+Incidentes em [`INCIDENT_RESPONSE.md`](INCIDENT_RESPONSE.md).
 
 ## 8. Segurança operacional
 
-- Rotacione `SECRET_KEY` com janela de dupla validação (emitir novos tokens e
-  aceitar antigos até expirarem) ou force re-login.
-- Rotacione credenciais de banco/Redis via secret manager.
+- Rotacione `JWT_KEYS`/`JWT_ACTIVE_KID` sem downtime: adicione a nova chave,
+  ative o novo `kid`, aguarde o TTL dos tokens e remova a antiga
+  ([`SECURITY.md`](SECURITY.md), [`adr/0003`](adr/0003-jwt-key-rotation.md)).
+- Exija MFA para admins (`ADMIN_MFA_REQUIRED=true` em staging/produção) e
+  habilite captcha se cadastro/login estiverem expostos.
+- Rotacione credenciais de banco/Redis via secret manager; em produção prefira
+  PgBouncer + PostgreSQL HA gerenciado (exemplo CloudNativePG).
 - Restrinja `/metrics` e `/docs` (docs já desabilitado em produção).
 - Mantenha NetworkPolicy ativa: apenas o ingress acessa o pod; saída somente
   para DNS, Postgres e Redis.

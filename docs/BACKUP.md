@@ -47,6 +47,10 @@ provedor e não aplique este overlay.
 - Em produção (S3) a retenção sobe para 4 full + 14 diff.
 - O restore completo é exercitado pelo `scripts/restore-drill.sh`; a meta de
   **RTO** é de até 30 minutos para o banco de tamanho atual.
+- Um drill lógico automatizado (`scripts/ci_restore_drill.sh`, dump/restore em
+  banco limpo com comparação de contagens incluindo `audit_logs`) roda
+  semanalmente no workflow `.github/workflows/restore-drill.yml` (domingos
+  04:00 UTC); em produção valide também o PITR do provedor/CNPG.
 
 ## Operação local (Kubernetes)
 

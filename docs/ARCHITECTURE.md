@@ -49,8 +49,12 @@ faz rollback em exceções e commit de segurança (no-op quando já commitado).
 5. `reset/change password`: revoga todos os refresh tokens do usuário.
 
 Claims: `sub`, `role`, `jti`, `type`, `iat`, `exp`, `iss`, `aud`; validação de
-algoritmo, emissor, audiência e tipo. O access token carrega o papel para
-autorização, mas o usuário é sempre recarregado do banco (desativação imediata).
+algoritmo, emissor, audiência e tipo. Tokens são assinados com `kid` a partir de
+`JWT_KEYS`/`JWT_ACTIVE_KID`, permitindo rotação sem downtime. O access token
+carrega o papel para autorização, mas o usuário é sempre recarregado do banco
+(desativação imediata). MFA TOTP é exigido no login quando habilitado; admins
+podem ser obrigados a ter MFA (`ADMIN_MFA_REQUIRED`). Captcha opcional protege
+cadastro/login, e a exclusão de conta anonimiza o usuário preservando pedidos.
 
 ## Fluxo de checkout
 
@@ -78,14 +82,15 @@ O pagamento é confirmado por webhook:
 
 ## Modelo de dados (resumo)
 
-- `users`, `addresses`, `refresh_tokens`, `email_verification_tokens`,
-  `password_reset_tokens`
+- `users` (com `mfa_enabled`/`mfa_secret`), `addresses`, `refresh_tokens`,
+  `email_verification_tokens`, `password_reset_tokens`
 - `categories`, `products`, `stock_movements`
 - `carts`, `cart_items` (um carrinho ativo por usuário via índice parcial)
 - `orders`, `order_items`, `payment_events`
 - `coupons`, `coupon_redemptions`
 - `idempotency_keys`
 - `outbox_messages` (fila transacional de efeitos assíncronos)
+- `audit_logs` (trilha administrativa: ator, ação, recurso, IP, detalhes)
 
 Valores monetários usam `NUMERIC(12,2)` e são serializados como string decimal
 para evitar erros de ponto flutuante.
@@ -112,6 +117,9 @@ worker: claim (FOR UPDATE SKIP LOCKED) → entrega → sent
   consumidores devem ser idempotentes.
 - Com `EMAIL_DELIVERY=sync` (local/testes) o envio ocorre na requisição e o
   outbox não é usado.
+- Mensagens em `failed` podem ser listadas e reprocessadas via endpoints admin
+  (`/admin/outbox/dead-letters`), com auditoria; o SMTP usa circuit breaker e
+  timeout configurável.
 
 ## Concorrência e consistência
 

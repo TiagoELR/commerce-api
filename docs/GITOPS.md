@@ -8,14 +8,17 @@ produção (ou o local, se desejado) a partir do Git.
 
 ```
 deploy/gitops/
-  kustomization.yaml          # aplica Project + Application com kubectl apply -k
+  kustomization.yaml          # aplica Project + Applications com kubectl apply -k
   project.yaml                # AppProject `commerce` (repositórios, destinos, janelas)
+  application-staging.yaml    # Application `commerce-staging` -> overlays/staging
   application-production.yaml # Application `commerce-production` -> overlays/production
 ```
 
 Recursos gerados pelo kustomize que o Argo CD entrega:
 
-- `deploy/k8s/overlays/production` (base + patches de produção);
+- `deploy/k8s/overlays/staging` (2 réplicas, `ENVIRONMENT=staging`,
+  `ADMIN_MFA_REQUIRED=true`) e `deploy/k8s/overlays/production` (base + patches
+  de produção, incluindo PgBouncer);
 - Job de migração com hook `PreSync` (`deploy/k8s/base/migration-job.yaml`), ou
   seja, roda antes do rollout e é recriado a cada sync;
 - Job `pgbackrest-stanza-create` com hook `PostSync` quando o overlay de backup
@@ -46,7 +49,8 @@ kubectl apply -n argocd -f https://raw.githubusercontent.com/argoproj/argo-cd/st
 
 # 2. Troque o repoURL placeholder em deploy/gitops/*.yaml pelo seu repositório
 sed -i 's#https://github.com/your-org/commerce-api.git#https://github.com/SEU-ORG/SEU-REPO.git#g' \
-  deploy/gitops/project.yaml deploy/gitops/application-production.yaml
+  deploy/gitops/project.yaml deploy/gitops/application-staging.yaml \
+  deploy/gitops/application-production.yaml
 
 # 3. Crie os segredos fora do Git (nunca versione credenciais)
 kubectl create namespace commerce
@@ -91,10 +95,16 @@ argocd app create commerce-local \
 O job `manifests` do CI instala versões fixas de `kustomize` (v5.8.3) e
 `kubeconform` (v0.8.0) e executa `make k8s-validate`:
 
-- `kustomize build` de `overlays/local`, `overlays/production` e dos overlays de
-  backup;
+- `kustomize build` de `overlays/local`, `overlays/staging`,
+  `overlays/production`, overlays de backup, `platform` e
+  `platform/overlays/observability-production`;
 - `kubeconform -strict` contra schemas Kubernetes 1.34;
 - `deploy/gitops` validado com `-ignore-missing-schemas` (CRDs do Argo CD).
+
+A promoção de imagens é feita por `.github/workflows/deploy.yml` (verificação
+cosign, pin da tag no overlay, commit em `main`, espera do Argo CD e revert
+automático em falha) — detalhes em [`DELIVERY.md`](DELIVERY.md) e
+[`CHANGE_MANAGEMENT.md`](CHANGE_MANAGEMENT.md).
 
 Localmente, com os binários no `PATH`:
 

@@ -17,7 +17,7 @@
 
 | Token | Formato | TTL | Revogação |
 |---|---|---|---|
-| Access | JWT HS256 | 15 min | denylist por `jti` no Redis |
+| Access | JWT HS256/HS512 com `kid` | 15 min | denylist por `jti` no Redis |
 | Refresh | opaco (48 bytes) | 30 dias | hash no Postgres, rotação por família |
 | Verificação | opaco | 24 h | uso único |
 | Reset | opaco | 30 min | uso único + revoga sessões |
@@ -26,6 +26,27 @@
 - Logout revoga a família e denylista o access até expirar.
 - Troca/reset de senha revoga todos os refresh tokens.
 - JWT valida algoritmo, `iss`, `aud`, `exp`, `iat`, `sub`, `jti` e `type`.
+- **Rotação de chaves**: `JWT_KEYS` (`{"kid":"secret"}`) + `JWT_ACTIVE_KID`
+  assinam novos tokens com header `kid`; chaves antigas continuam aceitas para
+  verificação. Tokens legados sem `kid` usam `SECRET_KEY`. Em produção todas as
+  chaves exigem ≥ 32 caracteres. Procedimento: adicionar chave nova, trocar
+  `JWT_ACTIVE_KID`, aguardar expiração dos tokens, remover chave antiga; em
+  vazamento, remova a chave comprometida imediatamente.
+
+## MFA, captcha e auditoria
+
+- MFA TOTP (RFC 6238, 6 dígitos, 30 s, janela ±1) por usuário:
+  `POST /auth/mfa/setup` (gera segredo + `otpauth://`), `/auth/mfa/enable`
+  (confirma código) e `/auth/mfa/disable` (exige senha + código). Login exige
+  `otp` com MFA ativo (`401 INVALID_MFA_CODE`).
+- `ADMIN_MFA_REQUIRED=true` (staging/produção) bloqueia endpoints admin de
+  usuários sem MFA (`403 MFA_REQUIRED`).
+- Captcha opcional em cadastro/login (`CAPTCHA_PROVIDER=turnstile|hcaptcha`,
+  `CAPTCHA_SECRET`); token ausente/inválido retorna 400, falha do verificador
+  retorna 503 (fail-closed).
+- Auditoria administrativa em `audit_logs` (ator, ação, recurso, IP, detalhes,
+  data) para mutações de catálogo/cupom/pedido, retry de dead-letter e
+  exclusão de conta; consulta paginada em `GET /api/v1/admin/audit-logs`.
 
 ## Superfície HTTP
 
@@ -34,10 +55,15 @@
 - `TrustedHostMiddleware` com hosts explícitos em produção.
 - Headers: `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`,
   `Content-Security-Policy`, `Cache-Control: no-store` e HSTS em produção.
-- Rate limit por IP: login 10/min, cadastro 5/5min, recuperação 5/5min, refresh
-  30/min. Falha aberta se o Redis cair (logs de warning). Atrás do ingress,
-  `FORWARDED_ALLOW_IPS` deve listar apenas os IPs confiáveis do proxy; nunca use
-  `*` em produção.
+- Rate limit Redis: geral 300/60s por IP (fail-open), login 10/60s, cadastro
+  5/300s, recuperação 5/300s, refresh 30/60s, MFA 10/60s por usuário, checkout
+  20/60s por usuário (`by_user`), webhooks 120/60s por IP. Rotas sensíveis
+  (auth/MFA/checkout) **falham fechadas** quando o Redis está indisponível
+  (`503 RATE_LIMIT_UNAVAILABLE` + `Retry-After: 1`); webhooks e throttle geral
+  falham abertos (o banco deduplica eventos de pagamento). Atrás do ingress,
+  `FORWARDED_ALLOW_IPS` lista apenas faixas privadas/confiáveis do proxy
+  (padrão do base: `10.0.0.0/8,172.16.0.0/12,192.168.0.0/16`; overlay local
+  usa `"*"`); nunca use `*` em produção.
 - Testes de carga usam `X-Forwarded-For` com IPs sintéticos da faixa RFC 2544
   apenas em ambientes locais/staging com proxy confiável; isso não desativa o
   rate limit e não deve ser replicado em produção ([LOAD_TESTING.md](LOAD_TESTING.md)).
@@ -65,28 +91,44 @@
 
 ## Segredos e configuração
 
-- `SECRET_KEY` mínimo de 32 caracteres; a aplicação recusa iniciar em produção
-  com valor padrão, debug ligado, hosts wildcard, CORS vazio, `EMAIL_BACKEND`
-  diferente de `smtp` ou `SMTP_HOST` vazio.
+- `SECRET_KEY` mínimo de 32 caracteres e todas as chaves de `JWT_KEYS` também;
+  a aplicação recusa iniciar em produção com valor padrão, debug ligado, hosts
+  wildcard, CORS vazio, `EMAIL_BACKEND` diferente de `smtp`, `SMTP_HOST` vazio,
+  `JWT_ACTIVE_KID` ausente do keyring ou `CAPTCHA_PROVIDER` sem segredo.
 - Segredos vêm de variáveis de ambiente/Secret Manager, nunca do repositório.
-- `.env` está no `.gitignore`; `secret.example.yaml` é apenas template.
+  Exemplos de integração em `deploy/k8s/examples/external-secret.yaml`
+  (External Secrets Operator) e Sealed Secrets; `.env` está no `.gitignore` e
+  `secret.example.yaml` é apenas template.
 - Imagem roda como UID 1001, root filesystem read-only, sem capabilities.
+- Admissão recomendada em produção: Kyverno verificando assinatura cosign
+  keyless e restringindo registries (`deploy/k8s/examples/kyverno-verify-images.yaml`),
+  cert-manager para TLS e CloudNativePG para PostgreSQL HA.
 
 ## Dependências e supply chain
 
 - `uv.lock` fixa todas as versões com hashes (instalação `--require-hashes`).
-- CI roda `pip-audit` (dependências) e Trivy (repositório e imagem), gera SBOM
-  CycloneDX e assina a imagem com cosign em `main`/tags.
+- CI roda `pip-audit` (dependências), Trivy (repositório e imagem), Bandit
+  (1.8.3), Semgrep (1.100.0), OWASP ZAP baseline (DAST), gera SBOM CycloneDX,
+  valida OpenAPI/breaking changes (`oasdiff`) e assina a imagem com cosign
+  keyless em `main`/tags.
 - Dependabot atualiza `uv.lock`, imagens e GitHub Actions semanalmente.
-- Gate de cobertura de 70% no CI.
+- Gate de cobertura de 70% no CI; `CODEOWNERS` protege workflows, deploy e
+  código de auth/config.
+- Deploy de produção promove apenas imagem com assinatura cosign verificada
+  (`.github/workflows/deploy.yml`).
 
 ## Dados pessoais (LGPD)
 
 - Colete o mínimo: e-mail, nome, endereço de entrega.
 - Endereços são copiados para o pedido como snapshot imutável.
 - Logs não registram senhas, tokens ou corpos de requisição autenticada.
-- Defina política de retenção para pedidos e logs; suporte a exclusão/anonimização
-  do usuário deve preservar obrigações fiscais.
+- **Exclusão/anonimização** via `DELETE /api/v1/users/me` (senha obrigatória):
+  e-mail vira `deleted+<id>@deleted.invalid`, nome é anonimizado, senha e MFA
+  são invalidados, endereços/carrinho/tokens são removidos e sessões revogadas;
+  pedidos permanecem para obrigações fiscais e a ação é auditada
+  (`account.deleted`).
+- Retenção administrativa via CronJob `cleanup` (`CLEANUP_*_DAYS`); defina
+  política para logs/traces e backups.
 - Backup criptografado e acesso auditado.
 
 ## Checklist antes do go-live
@@ -97,14 +139,17 @@ de configuração de produção, docs desabilitados e HSTS em produção, uso de
 `EMAIL_BACKEND=smtp` com `SMTP_HOST` obrigatório, bloqueio de `/metrics` no
 Ingress, geração de links de e-mail e protocolo SMTP (starttls/login).
 
-- [ ] `SECRET_KEY`, webhook secret e credenciais rotacionados e fora do Git
-- [ ] TLS terminando no ingress e HSTS ativo
+- [ ] `SECRET_KEY`/`JWT_KEYS`, webhook secret e credenciais rotacionados e fora do Git
+- [ ] TLS terminando no ingress (cert-manager) e HSTS ativo
 - [ ] `/docs` e `/metrics` inacessíveis publicamente
 - [ ] CORS e `ALLOWED_HOSTS` explícitos
-- [ ] Rate limit validado atrás do ingress (`FORWARDED_ALLOW_IPS` correto)
-- [ ] E-mail transacional real (SMTP) testado
-- [ ] Backup PITR + restore testado
-- [ ] Alertas de 5xx, latência, saturação de conexões e falha de migração
-- [ ] Scan de imagem e dependências sem críticos
+- [ ] Rate limit validado atrás do ingress (`FORWARDED_ALLOW_IPS` restrito)
+- [ ] `ADMIN_MFA_REQUIRED=true` e MFA configurado para todos os admins
+- [ ] Captcha habilitado se houver exposição pública de cadastro/login
+- [ ] External Secrets/Kyverno/cosign ativos e imagens assinadas admitidas
+- [ ] E-mail transacional real (SMTP) testado e dead-letter monitorado
+- [ ] Backup PITR + restore testado (`restore-drill` semanal ativo)
+- [ ] Alertas de SLO/5xx, latência, pool, webhooks, outbox e migração com runbooks
+- [ ] Scan de imagem, dependências, SAST e DAST sem críticos
 - [ ] Teste de carga no checkout (lock de estoque) e no login (Argon2) em staging
   com réplicas e limites de produção (cenários em [LOAD_TESTING.md](LOAD_TESTING.md))
