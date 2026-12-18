@@ -18,7 +18,9 @@ Observabilidade: Prometheus (scrape API/worker/KSM)
 
 A aplicação é **stateless**: sessões vivem em tokens; o refresh token é
 persistido no Postgres. Isso permite escala horizontal e rolling updates sem
-sticky sessions.
+sticky sessions. Middlewares ASGI cuidam de request ID/logs, headers de
+segurança, CORS e dos headers de depreciação (`Deprecation`/`Sunset`/`Link`)
+injetados a partir de metadados da rota.
 
 ## Camadas
 

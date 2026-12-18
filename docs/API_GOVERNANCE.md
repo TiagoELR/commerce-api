@@ -33,10 +33,39 @@ Endpoints obsoletos seguem um ciclo mínimo de **2 releases estáveis ou 90 dias
 4. Após o `Sunset`, remover rota, schema e testes; registrar no
    `CHANGELOG.md`.
 
-> Não há endpoints marcados como depreciados nesta versão. A política acima é
-> obrigatória para qualquer depreciação futura; a implementação deve usar
-> middleware/dependency que injete `Deprecation`, `Sunset` e `Link` sem alterar
-> o corpo de erro RFC 9457.
+A injeção dos headers é automática via `DeprecationHeadersMiddleware`
+(`app/core/deprecation.py`), baseado em metadados da rota anexados pelo
+decorador `@deprecated_route`:
+
+```python
+from app.core.deprecation import deprecated_route
+
+
+@router.get("/old", response_model=OldSchema, deprecated=True)
+@deprecated_route(
+    since="2026-12-18T00:00:00Z",
+    sunset="2027-03-18T00:00:00Z",
+    link="https://docs.example.com/migrate",
+    successor="/api/v2/new",  # opcional: Link rel="successor-version"
+)
+async def old_endpoint() -> OldSchema: ...
+```
+
+- O middleware aplica os três headers em **todas** as respostas do endpoint,
+  inclusive erros RFC 9457 (`application/problem+json`), sem alterar o corpo.
+- `Deprecation` usa o formato estruturado RFC 9745 (`@<unix-timestamp>`,
+  normalizado em UTC; datetimes sem timezone são tratados como UTC), `Sunset`
+  usa HTTP-date RFC 8594 e `Link` usa RFC 8288 com `rel="deprecation"` (e
+  `rel="successor-version"` quando `successor` é informado).
+- Metadados inválidos (sunset anterior/igual a `since`, datas inválidas ou URI
+  com whitespace/controles) falham na definição da rota. No startup,
+  `validate_deprecated_routes` exige que `@deprecated_route` e
+  `deprecated=True` estejam sempre juntos, garantindo o `deprecated: true` no
+  OpenAPI; os headers também são expostos via CORS
+  (`Access-Control-Expose-Headers`) para clientes browser.
+- Não há endpoints marcados como depreciados nesta versão. Testes de contrato
+  em `tests/test_deprecation.py` cobrem respostas de sucesso/erro, formato dos
+  headers, OpenAPI, CORS e validações de configuração.
 
 ## Contrato OpenAPI
 
@@ -157,10 +186,5 @@ Endpoints obsoletos seguem um ciclo mínimo de **2 releases estáveis ou 90 dias
 
 ## Evolução planejada
 
-Item de roadmap restante para a superfície B2B/plataforma:
-
-- **`Deprecation`/`Sunset` automáticos**: middleware baseado em metadados da
-  rota, com testes de contrato.
-
-Segue a política de versionamento acima e entra em `v1` de forma aditiva quando
-implementado.
+Não há itens de governança pendentes nesta superfície; novas depreciações e
+evoluções seguem a política de versionamento e o fluxo acima.

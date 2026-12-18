@@ -18,6 +18,7 @@ from prometheus_fastapi_instrumentator import Instrumentator
 from app.api.v1.health import router as health_router
 from app.api.v1.router import api_router
 from app.core.config import get_settings
+from app.core.deprecation import DeprecationHeadersMiddleware, validate_deprecated_routes
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging
 from app.core.metrics import register_db_pool_metrics, set_api_info
@@ -80,13 +81,14 @@ def create_app() -> FastAPI:
             "X-Request-ID",
             "X-API-Key",
         ],
-        expose_headers=["X-Request-ID"],
+        expose_headers=["X-Request-ID", "Deprecation", "Sunset", "Link"],
         max_age=600,
     )
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.allowed_hosts)
     app.add_middleware(SecurityHeadersMiddleware)
     app.add_middleware(RequestContextMiddleware)
 
+    app.add_middleware(DeprecationHeadersMiddleware)
     register_exception_handlers(app)
     app.include_router(health_router)
     app.include_router(api_router, prefix=settings.api_v1_prefix)
@@ -119,6 +121,7 @@ def create_app() -> FastAPI:
         app
     ).expose(app, endpoint="/metrics", include_in_schema=False)
 
+    validate_deprecated_routes(app.routes)
     set_api_info(__version__, settings.environment)
     register_db_pool_metrics(engine.pool)
     configure_observability(app)

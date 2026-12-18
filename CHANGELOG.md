@@ -47,6 +47,12 @@ exigem `/api/v2`).
 
 ### Operação e resiliência
 
+- Headers automáticos de depreciação (`Deprecation`, `Sunset` e `Link`) via
+  middleware baseado em metadados de rota (`@deprecated_route`,
+  `app/core/deprecation.py`), aplicados também em respostas de erro RFC 9457,
+  expostos via CORS, validados no startup contra `deprecated: true` do OpenAPI
+  e cobertos por testes de contrato. Formato RFC 9745/8594/8288; nenhum
+  endpoint está depreciado nesta versão.
 - DLQ administrativa: `GET /api/v1/admin/outbox/dead-letters` e
   `POST /api/v1/admin/outbox/dead-letters/{id}/retry` (com auditoria).
 - Circuit breaker e timeout configurável para SMTP
@@ -78,8 +84,6 @@ exigem `/api/v2`).
 
 - P0.1: adapter de gateway de pagamento real e fluxo de reembolso/`REFUNDED`
   (o provider `fake` permanece como referência).
-- Headers automáticos `Deprecation`/`Sunset` (política documentada em
-  `docs/API_GOVERNANCE.md`).
 
 ## [0.1.0]
 

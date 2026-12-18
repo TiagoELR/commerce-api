@@ -106,7 +106,7 @@ make test        # ou: uv run pytest -q
 make cov         # cobertura com gate de 70%
 ```
 
-Cobertura atual (170 testes, ~97% de cobertura de branches): fluxo de
+Cobertura atual (200 testes, ~97% de cobertura de branches): fluxo de
 cadastro/verificação/reenvio/login, rotação e reuso de refresh, rotação de
 chaves JWT (`kid`), logout com denylist, reset de senha, perfil, MFA
 TOTP/setup/login/disable e exigência para admin, captcha, API keys B2B (hash
@@ -118,11 +118,12 @@ checkout, testes de concorrência (overselling, `max_uses`, webhooks duplicados,
 corrida cancelamento x pagamento, criação de carrinho e rotação de refresh),
 rate limit fail-open/fail-closed e por usuário, health check degradado
 (Postgres/Redis), validação de configuração de produção, headers de
-segurança/HSTS e docs ocultos em produção, entrega de e-mail (console, SMTP com
-starttls/login e links), circuit breaker/timeout SMTP, bootstrap de
-observabilidade (OTLP, Sentry, tracing e shutdown), feature flags, snapshot
-OpenAPI, CLI administrativa, worker do outbox, dead-letter retry e payloads
-inválidos no outbox.
+segurança/HSTS e docs ocultos em produção, headers automáticos de depreciação
+(`Deprecation`/`Sunset`/`Link`) com contrato OpenAPI/CORS, entrega de e-mail
+(console, SMTP com starttls/login e links), circuit breaker/timeout SMTP,
+bootstrap de observabilidade (OTLP, Sentry, tracing e shutdown), feature flags,
+snapshot OpenAPI, CLI administrativa, worker do outbox, dead-letter retry e
+payloads inválidos no outbox.
 
 ## Testes de carga
 
@@ -179,8 +180,11 @@ locais e troubleshooting em [docs/LOAD_TESTING.md](docs/LOAD_TESTING.md).
 
 Contrato completo e determinístico em [`docs/openapi.json`](docs/openapi.json)
 (`make openapi`). [`docs/API_GOVERNANCE.md`](docs/API_GOVERNANCE.md) define
-versionamento, depreciação e o gate de mudanças quebradas (`oasdiff`). Catálogo
-de erros em [`docs/ERRORS.md`](docs/ERRORS.md).
+versionamento, depreciação e o gate de mudanças quebradas (`oasdiff`). Rotas
+marcadas com `@deprecated_route` + `deprecated=True` recebem automaticamente
+`Deprecation` (RFC 9745), `Sunset` (RFC 8594) e `Link` (RFC 8288) em todas as
+respostas, inclusive erros. Catálogo de erros em
+[`docs/ERRORS.md`](docs/ERRORS.md).
 
 Erros seguem **RFC 9457** (`application/problem+json`) com `code`, `request_id`
 e, em validação, a lista `errors`.
