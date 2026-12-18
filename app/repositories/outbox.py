@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 
 from app.models.outbox import OutboxMessage
 from app.repositories.base import BaseRepository, affected_rows
@@ -88,3 +88,27 @@ class OutboxRepository(BaseRepository[OutboxMessage]):
             message.status = PENDING
             message.available_at = datetime.now(UTC) + timedelta(seconds=retry_delay_seconds)
         await self.session.commit()
+
+    async def list_failed(self, *, limit: int, offset: int) -> tuple[list[OutboxMessage], int]:
+        stmt = select(OutboxMessage).where(OutboxMessage.status == FAILED)
+        rows = list(
+            (
+                await self.session.scalars(
+                    stmt.order_by(OutboxMessage.created_at.desc()).limit(limit).offset(offset)
+                )
+            ).all()
+        )
+        count_stmt = (
+            select(func.count()).select_from(OutboxMessage).where(OutboxMessage.status == FAILED)
+        )
+        total = int(await self.session.scalar(count_stmt) or 0)
+        return rows, total
+
+    async def requeue(self, message: OutboxMessage) -> OutboxMessage:
+        message.status = PENDING
+        message.attempts = 0
+        message.available_at = datetime.now(UTC)
+        message.processed_at = None
+        message.last_error = None
+        await self.session.commit()
+        return message

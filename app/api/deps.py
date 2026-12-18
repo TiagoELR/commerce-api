@@ -11,7 +11,9 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from redis.exceptions import RedisError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.core.errors import ForbiddenError, UnauthorizedError
+from app.core.observability import annotate_current_span
 from app.core.redis import get_redis
 from app.core.security import InvalidTokenError, decode_token
 from app.db.session import get_session
@@ -74,12 +76,18 @@ async def get_current_user(
     user = await uow.users.get(user_id)
     if user is None or not user.is_active:
         raise UnauthorizedError("INVALID_TOKEN", "Access token is invalid")
+    annotate_current_span(**{"enduser.id": str(user.id), "enduser.role": user.role.value})
     return user
 
 
 def require_admin(user: Annotated[User, Depends(get_current_user)]) -> User:
     if user.role is not UserRole.ADMIN:
         raise ForbiddenError("ADMIN_REQUIRED", "Administrator role required")
+    if get_settings().admin_mfa_required and not user.mfa_enabled:
+        raise ForbiddenError(
+            "MFA_REQUIRED",
+            "Enable MFA on your account before using administrative endpoints",
+        )
     return user
 
 

@@ -10,9 +10,32 @@ from urllib.parse import quote
 
 import structlog
 
-from app.core.config import get_settings
+from app.core.circuit_breaker import CircuitBreaker, CircuitOpenError
+from app.core.config import Settings, get_settings
 
 logger = structlog.get_logger(__name__)
+
+_smtp_breaker: CircuitBreaker | None = None
+_smtp_breaker_settings: tuple[int, float] | None = None
+
+
+def get_smtp_breaker(settings: Settings) -> CircuitBreaker:
+    global _smtp_breaker, _smtp_breaker_settings
+    key = (settings.circuit_breaker_failure_threshold, settings.circuit_breaker_recovery_seconds)
+    if _smtp_breaker is None or _smtp_breaker_settings != key:
+        _smtp_breaker = CircuitBreaker(
+            "smtp",
+            failure_threshold=settings.circuit_breaker_failure_threshold,
+            recovery_seconds=settings.circuit_breaker_recovery_seconds,
+        )
+        _smtp_breaker_settings = key
+    return _smtp_breaker
+
+
+def reset_smtp_breaker() -> None:
+    global _smtp_breaker, _smtp_breaker_settings
+    _smtp_breaker = None
+    _smtp_breaker_settings = None
 
 
 def _build_message(to: str, subject: str, body: str) -> EmailMessage:
@@ -28,7 +51,9 @@ def _build_message(to: str, subject: str, body: str) -> EmailMessage:
 def _send_smtp(message: EmailMessage) -> None:
     settings = get_settings()
     context = ssl.create_default_context()
-    with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=10) as smtp:
+    with smtplib.SMTP(
+        settings.smtp_host, settings.smtp_port, timeout=settings.smtp_timeout_seconds
+    ) as smtp:
         if settings.smtp_starttls:
             smtp.starttls(context=context)
         if settings.smtp_user:
@@ -41,8 +66,18 @@ async def send_email(to: str, subject: str, body: str) -> None:
     if settings.email_backend == "console":
         logger.info("email_console_backend", to=to, subject=subject, body=body)
         return
+    breaker = get_smtp_breaker(settings)
+    if not breaker.allow():
+        logger.warning("email_circuit_open")
+        raise CircuitOpenError("SMTP circuit breaker is open")
     message = _build_message(to, subject, body)
-    await asyncio.to_thread(_send_smtp, message)
+    try:
+        await asyncio.to_thread(_send_smtp, message)
+    except Exception:
+        breaker.record_failure()
+        raise
+    else:
+        breaker.record_success()
 
 
 async def send_verification_email(to: str, token: str) -> None:

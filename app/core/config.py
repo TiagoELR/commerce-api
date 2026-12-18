@@ -25,6 +25,11 @@ class Settings(BaseSettings):
     docs_enabled: bool = True
 
     secret_key: SecretStr = SecretStr(DEFAULT_SECRET)
+    # Key rotation: JWT_KEYS is a JSON object {"kid": "secret"} and
+    # JWT_ACTIVE_KID selects which key signs new tokens. Old keys stay valid
+    # for verification until all outstanding tokens have expired.
+    jwt_active_kid: str = "v1"
+    jwt_keys: dict[str, str] = {}
     jwt_algorithm: Literal["HS256", "HS512"] = "HS256"
     jwt_issuer: str = "commerce-api"
     jwt_audience: str = "commerce-clients"
@@ -32,6 +37,8 @@ class Settings(BaseSettings):
     refresh_token_ttl_days: int = 30
     email_token_ttl_hours: int = 24
     password_reset_ttl_minutes: int = 30
+    # When true, admin endpoints require MFA to be enabled on the admin user.
+    admin_mfa_required: bool = False
 
     database_url: str = "postgresql+asyncpg://commerce:commerce@localhost:5432/commerce"
     db_pool_size: int = 10
@@ -41,6 +48,19 @@ class Settings(BaseSettings):
 
     redis_url: str = "redis://localhost:6379/0"
     rate_limit_enabled: bool = True
+    rate_limit_general_limit: int = 300
+    rate_limit_general_window_seconds: int = 60
+    rate_limit_checkout_limit: int = 20
+    rate_limit_checkout_window_seconds: int = 60
+    rate_limit_webhook_limit: int = 120
+    rate_limit_webhook_window_seconds: int = 60
+
+    # Optional bot protection on register/login (configure the secret only
+    # when captcha_provider is not "none").
+    captcha_provider: Literal["none", "turnstile", "hcaptcha"] = "none"
+    captcha_secret: SecretStr = SecretStr("")
+    # Runtime feature flags as JSON, e.g. FEATURE_FLAGS='{"new_checkout": false}'.
+    feature_flags: dict[str, bool] = {}
 
     # Observability
     otel_enabled: bool = False
@@ -81,10 +101,23 @@ class Settings(BaseSettings):
     smtp_user: str = ""
     smtp_password: SecretStr = SecretStr("")
     smtp_starttls: bool = True
+    smtp_timeout_seconds: float = 10.0
+    circuit_breaker_failure_threshold: int = 5
+    circuit_breaker_recovery_seconds: int = 30
 
     @property
     def is_production(self) -> bool:
         return self.environment == "production"
+
+    def jwt_keyring(self) -> dict[str, str]:
+        if self.jwt_keys:
+            return dict(self.jwt_keys)
+        return {"v1": self.secret_key.get_secret_value()}
+
+    def jwt_signing_key(self) -> tuple[str, str]:
+        keyring = self.jwt_keyring()
+        kid = self.jwt_active_kid if self.jwt_active_kid in keyring else next(iter(keyring))
+        return kid, keyring[kid]
 
     @model_validator(mode="after")
     def _enforce_production_safety(self) -> "Settings":
@@ -98,12 +131,39 @@ class Settings(BaseSettings):
             raise ValueError("OUTBOX_POLL_SECONDS must be positive")
         if self.payment_provider_timeout_seconds <= 0:
             raise ValueError("PAYMENT_PROVIDER_TIMEOUT_SECONDS must be positive")
+        if self.smtp_timeout_seconds <= 0:
+            raise ValueError("SMTP_TIMEOUT_SECONDS must be positive")
+        if self.circuit_breaker_failure_threshold < 1:
+            raise ValueError("CIRCUIT_BREAKER_FAILURE_THRESHOLD must be positive")
+        if self.circuit_breaker_recovery_seconds < 1:
+            raise ValueError("CIRCUIT_BREAKER_RECOVERY_SECONDS must be positive")
+        for name in (
+            "rate_limit_general_limit",
+            "rate_limit_general_window_seconds",
+            "rate_limit_checkout_limit",
+            "rate_limit_checkout_window_seconds",
+            "rate_limit_webhook_limit",
+            "rate_limit_webhook_window_seconds",
+        ):
+            if getattr(self, name) < 1:
+                raise ValueError(f"{name.upper()} must be positive")
+        if self.jwt_keys:
+            if self.jwt_active_kid not in self.jwt_keys:
+                raise ValueError("JWT_ACTIVE_KID must exist in JWT_KEYS")
+            if any(not key for key in self.jwt_keys.values()):
+                raise ValueError("JWT_KEYS must not contain empty secrets")
+        if self.captcha_provider != "none" and not self.captcha_secret.get_secret_value().strip():
+            raise ValueError("CAPTCHA_SECRET is required when CAPTCHA_PROVIDER is enabled")
         if self.environment != "production":
             return self
         if self.secret_key.get_secret_value() == DEFAULT_SECRET:
             raise ValueError("SECRET_KEY must be overridden in production")
         if len(self.secret_key.get_secret_value()) < 32:
             raise ValueError("SECRET_KEY must be at least 32 characters in production")
+        if any(len(key) < 32 for key in self.jwt_keyring().values()):
+            raise ValueError("Every JWT signing key must be at least 32 characters in production")
+        if self.jwt_active_kid not in self.jwt_keyring():
+            raise ValueError("JWT_ACTIVE_KID must exist in the configured keyring")
         if self.debug:
             raise ValueError("DEBUG must be disabled in production")
         if "*" in self.allowed_hosts:

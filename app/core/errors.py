@@ -70,6 +70,17 @@ class RateLimitError(AppError):
         )
 
 
+class ServiceUnavailableError(AppError):
+    def __init__(
+        self,
+        code: str = "SERVICE_UNAVAILABLE",
+        message: str = "Service is temporarily unavailable",
+        *,
+        headers: dict[str, str] | None = None,
+    ) -> None:
+        super().__init__(code, message, status_code=503, headers=headers)
+
+
 class InvalidSignatureError(AppError):
     def __init__(self) -> None:
         super().__init__("INVALID_SIGNATURE", "Webhook signature is invalid", status_code=401)

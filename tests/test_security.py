@@ -9,7 +9,7 @@ import fakeredis.aioredis
 import pytest
 from httpx import ASGITransport, AsyncClient
 
-from app.core.errors import RateLimitError
+from app.core.errors import RateLimitError, ServiceUnavailableError
 from app.core.rate_limit import RateLimiter
 from app.core.security import (
     InvalidTokenError,
@@ -101,6 +101,93 @@ async def test_rate_limiter_fails_open_when_redis_unavailable(monkeypatch) -> No
 
     limiter = RateLimiter(limit=1, window_seconds=60, scope="unavailable")
     await limiter(FakeRequest())  # type: ignore[arg-type]
+
+
+async def test_rate_limiter_fails_closed_for_sensitive_scope(monkeypatch) -> None:
+    def unavailable() -> None:
+        raise RuntimeError("Redis client is not initialized")
+
+    monkeypatch.setattr("app.core.rate_limit.get_redis", unavailable)
+    monkeypatch.setattr(
+        "app.core.rate_limit.get_settings",
+        lambda: types.SimpleNamespace(rate_limit_enabled=True),
+    )
+
+    class FakeClient:
+        host = "10.0.0.3"
+
+    class FakeRequest:
+        client = FakeClient()
+
+    limiter = RateLimiter(limit=1, window_seconds=60, scope="login", fail_open=False)
+    with pytest.raises(ServiceUnavailableError) as exc:
+        await limiter(FakeRequest())  # type: ignore[arg-type]
+    assert exc.value.code == "RATE_LIMIT_UNAVAILABLE"
+    assert exc.value.status_code == 503
+    assert exc.value.headers["Retry-After"] == "1"
+
+
+async def test_rate_limiter_keys_authenticated_requests_by_user(monkeypatch) -> None:
+    fake_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    monkeypatch.setattr("app.core.rate_limit.get_redis", lambda: fake_redis)
+    monkeypatch.setattr(
+        "app.core.rate_limit.get_settings",
+        lambda: types.SimpleNamespace(rate_limit_enabled=True),
+    )
+    token, _jti, _exp = create_access_token(subject="user-123", role="customer")
+
+    class FakeClient:
+        host = "10.0.0.4"
+
+    class FakeRequest:
+        def __init__(self) -> None:
+            self.client = FakeClient()
+            self.headers = {"authorization": f"Bearer {token}"}
+
+    limiter = RateLimiter(limit=1, window_seconds=60, scope="checkout", by_user=True)
+    await limiter(FakeRequest())  # type: ignore[arg-type]
+    with pytest.raises(RateLimitError):
+        await limiter(FakeRequest())  # type: ignore[arg-type]
+    keys = [key async for key in fake_redis.scan_iter("ratelimit:checkout:*")]
+    assert keys == ["ratelimit:checkout:user:user-123"]
+    await fake_redis.aclose()
+
+
+def test_jwt_key_rotation_accepts_old_kid_and_rejects_unknown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.core import config as config_module
+    from app.core import security as security_module
+
+    old_settings = config_module.Settings(
+        _env_file=None,
+        environment="test",
+        secret_key="o" * 40,
+        jwt_keys={"old": "o" * 40},
+        jwt_active_kid="old",
+    )
+    monkeypatch.setattr(security_module, "get_settings", lambda: old_settings)
+    old_token, _jti, _exp = create_access_token(subject="user-1", role="customer")
+    assert decode_token(old_token, expected_type="access")["sub"] == "user-1"
+
+    rotated = config_module.Settings(
+        _env_file=None,
+        environment="test",
+        secret_key="o" * 40,
+        jwt_keys={"old": "o" * 40, "new": "n" * 40},
+        jwt_active_kid="new",
+    )
+    monkeypatch.setattr(security_module, "get_settings", lambda: rotated)
+    assert decode_token(old_token, expected_type="access")["sub"] == "user-1"
+    new_token, _jti, _exp = create_access_token(subject="user-2", role="customer")
+    assert decode_token(new_token, expected_type="access")["sub"] == "user-2"
+
+    monkeypatch.setattr(security_module, "get_settings", lambda: old_settings)
+    with pytest.raises(InvalidTokenError):
+        # Signed with a key that is not in this env's keyring.
+        decode_token(new_token, expected_type="access")
+    with pytest.raises(InvalidTokenError):
+        decode_token("not-a-jwt", expected_type="access")
 
 
 async def test_auth_fails_open_when_denylist_redis_unavailable(

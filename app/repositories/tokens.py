@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 
 from app.models.user import EmailVerificationToken, PasswordResetToken, RefreshToken
 from app.repositories.base import BaseRepository
@@ -53,6 +53,11 @@ class EmailVerificationTokenRepository(BaseRepository[EmailVerificationToken]):
             .values(used_at=datetime.now(UTC))
         )
 
+    async def delete_all_for_user(self, user_id: uuid.UUID) -> None:
+        await self.session.execute(
+            delete(EmailVerificationToken).where(EmailVerificationToken.user_id == user_id)
+        )
+
 
 class PasswordResetTokenRepository(BaseRepository[PasswordResetToken]):
     model = PasswordResetToken
@@ -60,4 +65,9 @@ class PasswordResetTokenRepository(BaseRepository[PasswordResetToken]):
     async def get_by_hash(self, token_hash: str) -> PasswordResetToken | None:
         return await self.session.scalar(
             select(PasswordResetToken).where(PasswordResetToken.token_hash == token_hash)
+        )
+
+    async def delete_all_for_user(self, user_id: uuid.UUID) -> None:
+        await self.session.execute(
+            delete(PasswordResetToken).where(PasswordResetToken.user_id == user_id)
         )

@@ -2,18 +2,23 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Depends, Request
 
 from app.api.deps import Uow
 from app.core.errors import AppError
 from app.core.metrics import PAYMENT_WEBHOOKS
+from app.core.rate_limit import webhook_limiter
 from app.schemas.common import Message
 from app.services import orders as order_service
 
 router = APIRouter(prefix="/webhooks", tags=["webhooks"])
 
 
-@router.post("/payments/{provider_name}", response_model=Message)
+@router.post(
+    "/payments/{provider_name}",
+    response_model=Message,
+    dependencies=[Depends(webhook_limiter)],
+)
 async def payment_webhook(
     provider_name: str,
     request: Request,

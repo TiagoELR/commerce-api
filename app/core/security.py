@@ -58,6 +58,7 @@ def create_access_token(*, subject: str, role: str) -> tuple[str, str, datetime]
     now = datetime.now(UTC)
     expires_at = now + timedelta(minutes=settings.access_token_ttl_minutes)
     jti = uuid.uuid4().hex
+    kid, signing_key = settings.jwt_signing_key()
     payload: dict[str, Any] = {
         "sub": subject,
         "role": role,
@@ -70,8 +71,9 @@ def create_access_token(*, subject: str, role: str) -> tuple[str, str, datetime]
     }
     token = jwt.encode(
         payload,
-        settings.secret_key.get_secret_value(),
+        signing_key,
         algorithm=settings.jwt_algorithm,
+        headers={"kid": kid},
     )
     return token, jti, expires_at
 
@@ -79,9 +81,23 @@ def create_access_token(*, subject: str, role: str) -> tuple[str, str, datetime]
 def decode_token(token: str, *, expected_type: TokenType) -> dict[str, Any]:
     settings = get_settings()
     try:
+        header = jwt.get_unverified_header(token)
+    except jwt.PyJWTError as exc:
+        raise InvalidTokenError(str(exc)) from exc
+    kid = header.get("kid")
+    keyring = settings.jwt_keyring()
+    if kid is None:
+        # Tokens issued before key rotation have no kid header and use SECRET_KEY.
+        verification_key = settings.secret_key.get_secret_value()
+    else:
+        candidate = keyring.get(str(kid))
+        if candidate is None:
+            raise InvalidTokenError("unknown signing key")
+        verification_key = candidate
+    try:
         payload = jwt.decode(
             token,
-            settings.secret_key.get_secret_value(),
+            verification_key,
             algorithms=[settings.jwt_algorithm],
             audience=settings.jwt_audience,
             issuer=settings.jwt_issuer,

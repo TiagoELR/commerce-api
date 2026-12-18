@@ -14,6 +14,7 @@ import structlog
 from app.core.config import get_settings
 from app.core.errors import AppError, ConflictError, NotFoundError, PaymentProviderError
 from app.core.metrics import ORDER_VALUE, ORDERS_CREATED, ORDERS_PAID, PAYMENT_WEBHOOKS
+from app.core.observability import annotate_current_span
 from app.db.uow import UnitOfWork
 from app.models.coupon import CouponRedemption
 from app.models.enums import CartStatus, OrderStatus
@@ -194,6 +195,15 @@ async def create_order(uow: UnitOfWork, user: User, data: OrderCreate) -> tuple[
     await uow.commit()
     ORDERS_CREATED.labels(currency=order.currency).inc()
     ORDER_VALUE.labels(currency=order.currency).observe(float(total))
+    annotate_current_span(
+        **{
+            "order.id": str(order.id),
+            "order.number": order.number,
+            "order.total": float(total),
+            "order.currency": order.currency,
+            "payment.provider": provider.name,
+        }
+    )
     logger.info("order_created", order_id=str(order.id), number=order.number, total=str(total))
     return order, intent.client_secret
 
@@ -243,6 +253,14 @@ async def handle_payment_webhook(
         await uow.commit()
         PAYMENT_WEBHOOKS.labels(provider=provider.name, result="orphan").inc()
         return True
+    annotate_current_span(
+        **{
+            "order.id": str(order.id),
+            "order.number": order.number,
+            "payment.provider": provider.name,
+            "payment.event_type": str(event.type),
+        }
+    )
 
     if event.type is PaymentEventType.SUCCEEDED and order.status is OrderStatus.PENDING_PAYMENT:
         order.status = OrderStatus.PAID

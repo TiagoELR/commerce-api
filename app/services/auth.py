@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import secrets
 import uuid
 from datetime import UTC, datetime, timedelta
 
@@ -10,6 +11,7 @@ from redis.exceptions import RedisError
 
 from app.core.config import get_settings
 from app.core.errors import AppError, ConflictError, ForbiddenError, UnauthorizedError
+from app.core.mfa import generate_totp_secret, provisioning_uri, verify_totp
 from app.core.redis import get_redis
 from app.core.security import (
     create_access_token,
@@ -28,6 +30,7 @@ from app.models.user import (
     User,
 )
 from app.schemas.auth import RegisterRequest, TokenPair
+from app.services import audit as audit_service
 from app.services import outbox as outbox_service
 from app.services.email import send_password_reset_email, send_verification_email
 
@@ -114,6 +117,7 @@ async def authenticate(
     email: str,
     password: str,
     *,
+    otp: str | None = None,
     ip_address: str | None = None,
     user_agent: str | None = None,
 ) -> TokenPair:
@@ -125,6 +129,8 @@ async def authenticate(
         raise ForbiddenError("ACCOUNT_DISABLED", "Account is disabled")
     if not user.is_email_verified:
         raise ForbiddenError("EMAIL_NOT_VERIFIED", "Verify your e-mail before signing in")
+    if user.mfa_enabled and not verify_totp(user.mfa_secret, otp):
+        raise UnauthorizedError("INVALID_MFA_CODE", "Invalid or missing MFA code")
 
     if password_needs_rehash(user.hashed_password):
         user.hashed_password = hash_password(password)
@@ -132,6 +138,68 @@ async def authenticate(
     tokens = await _issue_tokens(uow, user, ip_address=ip_address, user_agent=user_agent)
     await uow.commit()
     return tokens
+
+
+async def setup_mfa(uow: UnitOfWork, user: User) -> tuple[str, str]:
+    secret = generate_totp_secret()
+    user.mfa_secret = secret
+    user.mfa_enabled = False
+    await uow.commit()
+    return secret, provisioning_uri(secret, user.email, issuer=get_settings().app_name)
+
+
+async def enable_mfa(uow: UnitOfWork, user: User, code: str) -> None:
+    if not user.mfa_secret:
+        raise ConflictError("MFA_NOT_CONFIGURED", "Start MFA setup before enabling it")
+    if not verify_totp(user.mfa_secret, code):
+        raise AppError("INVALID_MFA_CODE", "Invalid MFA code", status_code=400)
+    user.mfa_enabled = True
+    await uow.commit()
+
+
+async def disable_mfa(uow: UnitOfWork, user: User, password: str, code: str) -> None:
+    if not user.mfa_enabled:
+        raise ConflictError("MFA_NOT_ENABLED", "MFA is not enabled for this account")
+    if not verify_password(password, user.hashed_password):
+        raise UnauthorizedError("INVALID_CREDENTIALS", "Invalid password")
+    if not verify_totp(user.mfa_secret, code):
+        raise AppError("INVALID_MFA_CODE", "Invalid MFA code", status_code=400)
+    user.mfa_enabled = False
+    user.mfa_secret = None
+    await uow.commit()
+
+
+async def delete_account(
+    uow: UnitOfWork,
+    user: User,
+    password: str,
+    *,
+    ip_address: str | None = None,
+) -> None:
+    """Anonymize the account while keeping orders for fiscal/audit obligations."""
+    if not verify_password(password, user.hashed_password):
+        raise UnauthorizedError("INVALID_CREDENTIALS", "Invalid password")
+    user.email = f"deleted+{user.id}@deleted.invalid"
+    user.full_name = "Deleted account"
+    user.hashed_password = hash_password(secrets.token_urlsafe(32))
+    user.is_active = False
+    user.is_email_verified = False
+    user.mfa_enabled = False
+    user.mfa_secret = None
+    await uow.addresses.delete_for_user(user.id)
+    await uow.carts.delete_for_user(user.id)
+    await uow.refresh_tokens.revoke_all_for_user(user.id, "account_deleted")
+    await uow.email_tokens.delete_all_for_user(user.id)
+    await uow.password_reset_tokens.delete_all_for_user(user.id)
+    audit_service.record(
+        uow,
+        actor_id=user.id,
+        action="account.deleted",
+        resource_type="user",
+        resource_id=user.id,
+        ip_address=ip_address,
+    )
+    await uow.commit()
 
 
 async def rotate_refresh_token(

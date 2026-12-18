@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 
 from app.models.user import Address
 from app.repositories.base import BaseRepository
@@ -33,3 +33,6 @@ class AddressRepository(BaseRepository[Address]):
         if except_id is not None:
             stmt = stmt.where(Address.id != except_id)
         await self.session.execute(stmt)
+
+    async def delete_for_user(self, user_id: uuid.UUID) -> None:
+        await self.session.execute(delete(Address).where(Address.user_id == user_id))

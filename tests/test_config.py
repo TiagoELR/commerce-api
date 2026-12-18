@@ -69,8 +69,47 @@ def test_production_settings_reject_unsafe_values(
             0,
             "PAYMENT_PROVIDER_TIMEOUT_SECONDS must be positive",
         ),
+        ("smtp_timeout_seconds", 0, "SMTP_TIMEOUT_SECONDS must be positive"),
+        (
+            "circuit_breaker_failure_threshold",
+            0,
+            "CIRCUIT_BREAKER_FAILURE_THRESHOLD must be positive",
+        ),
+        (
+            "circuit_breaker_recovery_seconds",
+            0,
+            "CIRCUIT_BREAKER_RECOVERY_SECONDS must be positive",
+        ),
+        ("rate_limit_general_limit", 0, "RATE_LIMIT_GENERAL_LIMIT must be positive"),
+        ("rate_limit_checkout_limit", 0, "RATE_LIMIT_CHECKOUT_LIMIT must be positive"),
+        ("rate_limit_webhook_limit", 0, "RATE_LIMIT_WEBHOOK_LIMIT must be positive"),
     ],
 )
 def test_general_settings_validate_ranges(field: str, value: object, message: str) -> None:
     with pytest.raises(ValidationError, match=message):
         Settings(_env_file=None, environment="test", **{field: value})  # type: ignore[arg-type]
+
+
+def test_captcha_provider_requires_secret() -> None:
+    with pytest.raises(ValidationError, match="CAPTCHA_SECRET is required"):
+        Settings(
+            _env_file=None,
+            environment="test",
+            captcha_provider="turnstile",
+            captcha_secret="",
+        )
+
+
+def test_jwt_rotation_settings_require_active_kid() -> None:
+    with pytest.raises(ValidationError, match="JWT_ACTIVE_KID must exist in JWT_KEYS"):
+        _settings(jwt_keys={"old": "k" * 40}, jwt_active_kid="new")
+
+    with pytest.raises(ValidationError, match="at least 32 characters"):
+        _settings(jwt_keys={"v1": "short"}, jwt_active_kid="v1")
+
+    settings = _settings(
+        jwt_keys={"old": "o" * 40, "new": "n" * 40},
+        jwt_active_kid="new",
+    )
+    assert settings.jwt_signing_key() == ("new", "n" * 40)
+    assert settings.jwt_keyring() == {"old": "o" * 40, "new": "n" * 40}

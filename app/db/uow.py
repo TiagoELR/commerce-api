@@ -5,6 +5,7 @@ from __future__ import annotations
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.repositories.addresses import AddressRepository
+from app.repositories.audit import AuditLogRepository
 from app.repositories.cart import CartRepository
 from app.repositories.catalog import CategoryRepository, ProductRepository
 from app.repositories.coupons import CouponRepository
@@ -36,6 +37,7 @@ class UnitOfWork:
         self.idempotency = IdempotencyRepository(session)
         self.stock_movements = StockMovementRepository(session)
         self.outbox = OutboxRepository(session)
+        self.audit = AuditLogRepository(session)
 
     async def commit(self) -> None:
         await self.session.commit()

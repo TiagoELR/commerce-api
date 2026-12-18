@@ -13,6 +13,7 @@ from app.api.deps import CurrentUser, Uow
 from app.core.errors import AppError, ConflictError, NotFoundError
 from app.core.metrics import CHECKOUT_ATTEMPTS
 from app.core.pagination import PageParams, page_params
+from app.core.rate_limit import checkout_limiter
 from app.models.idempotency import IdempotencyKey
 from app.schemas.common import Page
 from app.schemas.order import OrderCreate, OrderCreated, OrderRead
@@ -25,7 +26,12 @@ def _hash_payload(payload: OrderCreate) -> str:
     return hashlib.sha256(payload.model_dump_json().encode("utf-8")).hexdigest()
 
 
-@router.post("", response_model=OrderCreated, status_code=201)
+@router.post(
+    "",
+    response_model=OrderCreated,
+    status_code=201,
+    dependencies=[Depends(checkout_limiter)],
+)
 async def create_order(
     payload: OrderCreate,
     user: CurrentUser,

@@ -1,6 +1,7 @@
 """Import all models so metadata and Alembic autogenerate see them."""
 
 from app.db.base import Base
+from app.models.audit import AuditLog
 from app.models.cart import Cart, CartItem
 from app.models.catalog import Category, Product
 from app.models.coupon import Coupon, CouponRedemption
@@ -17,6 +18,7 @@ from app.models.user import (
 
 __all__ = [
     "Address",
+    "AuditLog",
     "Base",
     "Cart",
     "CartItem",

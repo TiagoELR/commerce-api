@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request, Response
 
 from app.api.deps import CurrentUser, Uow
-from app.schemas.auth import ChangePasswordRequest
+from app.schemas.auth import ChangePasswordRequest, DeleteAccountRequest
 from app.schemas.common import Message
 from app.schemas.user import UserRead, UserUpdate
 from app.services import auth as auth_service
@@ -30,3 +30,15 @@ async def update_me(payload: UserUpdate, user: CurrentUser, uow: Uow) -> UserRea
 async def change_password(payload: ChangePasswordRequest, user: CurrentUser, uow: Uow) -> Message:
     await auth_service.change_password(uow, user, payload.current_password, payload.new_password)
     return Message(detail="Password changed; please sign in again")
+
+
+@router.delete("/me", status_code=204)
+async def delete_me(
+    payload: DeleteAccountRequest,
+    request: Request,
+    user: CurrentUser,
+    uow: Uow,
+) -> Response:
+    ip = request.client.host if request.client else None
+    await auth_service.delete_account(uow, user, payload.password, ip_address=ip)
+    return Response(status_code=204)

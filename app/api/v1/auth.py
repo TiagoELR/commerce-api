@@ -7,13 +7,23 @@ from datetime import UTC, datetime
 from fastapi import APIRouter, Depends, Request, Response
 
 from app.api.deps import CurrentUser, TokenPayload, Uow
+from app.core.captcha import verify_captcha
 from app.core.errors import AppError
 from app.core.metrics import AUTH_REQUESTS
-from app.core.rate_limit import login_limiter, recovery_limiter, refresh_limiter, register_limiter
+from app.core.rate_limit import (
+    login_limiter,
+    mfa_limiter,
+    recovery_limiter,
+    refresh_limiter,
+    register_limiter,
+)
 from app.schemas.auth import (
     ForgotPasswordRequest,
     LoginRequest,
     LogoutRequest,
+    MfaCodeRequest,
+    MfaDisableRequest,
+    MfaSetupResponse,
     RefreshRequest,
     RegisterRequest,
     ResendVerificationRequest,
@@ -42,6 +52,7 @@ def _request_meta(request: Request) -> tuple[str | None, str | None]:
 async def register(payload: RegisterRequest, request: Request, uow: Uow) -> UserRead:
     ip, user_agent = _request_meta(request)
     try:
+        await verify_captcha(payload.captcha_token, remote_ip=ip)
         user = await auth_service.register_user(uow, payload, ip_address=ip, user_agent=user_agent)
     except AppError as exc:
         AUTH_REQUESTS.labels(action="register", result=exc.code.lower()).inc()
@@ -54,8 +65,14 @@ async def register(payload: RegisterRequest, request: Request, uow: Uow) -> User
 async def login(payload: LoginRequest, request: Request, uow: Uow) -> TokenPair:
     ip, user_agent = _request_meta(request)
     try:
+        await verify_captcha(payload.captcha_token, remote_ip=ip)
         tokens = await auth_service.authenticate(
-            uow, payload.email, payload.password, ip_address=ip, user_agent=user_agent
+            uow,
+            payload.email,
+            payload.password,
+            otp=payload.otp,
+            ip_address=ip,
+            user_agent=user_agent,
         )
     except AppError as exc:
         AUTH_REQUESTS.labels(action="login", result=exc.code.lower()).inc()
@@ -129,3 +146,25 @@ async def forgot_password(payload: ForgotPasswordRequest, uow: Uow) -> Message:
 async def reset_password(payload: ResetPasswordRequest, uow: Uow) -> Message:
     await auth_service.reset_password(uow, payload.token, payload.new_password)
     return Message(detail="Password updated successfully")
+
+
+@router.post(
+    "/mfa/setup",
+    response_model=MfaSetupResponse,
+    dependencies=[Depends(mfa_limiter)],
+)
+async def mfa_setup(user: CurrentUser, uow: Uow) -> MfaSetupResponse:
+    secret, uri = await auth_service.setup_mfa(uow, user)
+    return MfaSetupResponse(secret=secret, otpauth_uri=uri)
+
+
+@router.post("/mfa/enable", response_model=Message, dependencies=[Depends(mfa_limiter)])
+async def mfa_enable(payload: MfaCodeRequest, user: CurrentUser, uow: Uow) -> Message:
+    await auth_service.enable_mfa(uow, user, payload.code)
+    return Message(detail="MFA enabled successfully")
+
+
+@router.post("/mfa/disable", response_model=Message, dependencies=[Depends(mfa_limiter)])
+async def mfa_disable(payload: MfaDisableRequest, user: CurrentUser, uow: Uow) -> Message:
+    await auth_service.disable_mfa(uow, user, payload.password, payload.code)
+    return Message(detail="MFA disabled successfully")

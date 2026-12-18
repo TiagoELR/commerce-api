@@ -42,6 +42,20 @@ def add_trace_context(
     return event_dict
 
 
+def annotate_current_span(**attributes: Any) -> None:
+    """Attach domain identifiers to the active span without creating traces."""
+    span = trace.get_current_span()
+    if not span.is_recording():
+        return
+    for key, value in attributes.items():
+        if value is None:
+            continue
+        if isinstance(value, (str, bool, int, float)):
+            span.set_attribute(key, value)
+        else:
+            span.set_attribute(key, str(value))
+
+
 def _otlp_endpoint(settings: Settings) -> str:
     endpoint = settings.otel_exporter_otlp_endpoint.rstrip("/")
     if not endpoint.endswith("/v1/traces"):
