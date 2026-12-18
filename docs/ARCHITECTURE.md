@@ -8,7 +8,7 @@ Cliente → Ingress (ingress-nginx) → FastAPI (N pods)
                                       ├── Redis (rate limit + denylist de access tokens)
                                       ├── Provedor de pagamento (webhooks assinados)
                                       └── SMTP (Mailpit no cluster local)
-Worker → PostgreSQL (outbox) → SMTP
+Worker → PostgreSQL (outbox) → SMTP / webhooks HTTPS assinados
 Observabilidade: Prometheus (scrape API/worker/KSM)
                  OTel Collector ← OTLP API → Tempo
                  Promtail → Loki
@@ -105,6 +105,7 @@ O pagamento é confirmado por webhook:
 - `coupons`, `coupon_redemptions`
 - `idempotency_keys`
 - `outbox_messages` (fila transacional de efeitos assíncronos)
+- `webhook_endpoints` (URL, eventos inscritos, segredo HMAC, ativo por usuário)
 - `audit_logs` (trilha administrativa: ator, ação, recurso, IP, detalhes)
 
 Valores monetários usam `NUMERIC(12,2)` e são serializados como string decimal
@@ -112,9 +113,13 @@ para evitar erros de ponto flutuante.
 
 ## Entrega assíncrona (outbox)
 
-E-mails de verificação e reset usam o **padrão outbox**: o registro em
-`outbox_messages` é gravado na mesma transação que o token, então um commit
-bem-sucedido nunca perde o e-mail e um rollback nunca envia e-mail órfão.
+E-mails de verificação/reset e **webhooks de saída assinados** usam o **padrão
+outbox**: o registro em `outbox_messages` é gravado na mesma transação que o
+token ou a mudança de pedido/pagamento, então um commit bem-sucedido nunca
+perde o efeito e um rollback nunca envia e-mail/webhook órfão. Webhooks são
+entregues pelo mesmo worker (`webhook.delivery`) com HMAC-SHA256 sobre
+`<timestamp>.<corpo>`, headers `X-Webhook-*`, timeout e proteção SSRF (URLs
+privadas/localhost bloqueadas por padrão; HTTPS obrigatório em produção).
 
 ```
 API: token + outbox(pending) → commit

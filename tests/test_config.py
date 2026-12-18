@@ -64,6 +64,8 @@ def test_production_settings_reject_unsafe_values(
         ("outbox_batch_size", 0, "OUTBOX_BATCH_SIZE and OUTBOX_MAX_ATTEMPTS"),
         ("outbox_max_attempts", 0, "OUTBOX_BATCH_SIZE and OUTBOX_MAX_ATTEMPTS"),
         ("outbox_poll_seconds", 0, "OUTBOX_POLL_SECONDS must be positive"),
+        ("webhook_timeout_seconds", 0, "WEBHOOK_TIMEOUT_SECONDS must be positive"),
+        ("webhook_max_attempts", 0, "WEBHOOK_MAX_ATTEMPTS must be positive"),
         (
             "payment_provider_timeout_seconds",
             0,

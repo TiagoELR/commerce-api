@@ -8,6 +8,7 @@ from fastapi import APIRouter, Request, Response
 
 from app.api.deps import CurrentUser, Uow
 from app.models.api_key import ApiKey
+from app.models.webhook import WebhookEndpoint
 from app.schemas.api_key import (
     ApiKeyCreate,
     ApiKeyCreated,
@@ -17,8 +18,15 @@ from app.schemas.api_key import (
 from app.schemas.auth import ChangePasswordRequest, DeleteAccountRequest
 from app.schemas.common import Message
 from app.schemas.user import UserRead, UserUpdate
+from app.schemas.webhook import (
+    WebhookEndpointCreate,
+    WebhookEndpointRead,
+    WebhookEndpointUpdate,
+    WebhookEndpointWithSecret,
+)
 from app.services import api_keys as api_key_service
 from app.services import auth as auth_service
+from app.services import webhooks as webhook_service
 
 router = APIRouter(prefix="/users", tags=["users"])
 
@@ -29,6 +37,12 @@ def _client_ip(request: Request) -> str | None:
 
 def _created(record: ApiKey, raw_key: str) -> ApiKeyCreated:
     return ApiKeyCreated(**ApiKeyRead.model_validate(record).model_dump(), key=raw_key)
+
+
+def _webhook_with_secret(record: WebhookEndpoint, secret: str) -> WebhookEndpointWithSecret:
+    return WebhookEndpointWithSecret(
+        **WebhookEndpointRead.model_validate(record).model_dump(), secret=secret
+    )
 
 
 @router.get("/me", response_model=UserRead)
@@ -102,3 +116,65 @@ async def rotate_api_key(
         ip_address=_client_ip(request),
     )
     return _created(record, raw_key)
+
+
+@router.get("/me/webhook-endpoints", response_model=list[WebhookEndpointRead])
+async def list_webhook_endpoints(user: CurrentUser, uow: Uow) -> list[WebhookEndpointRead]:
+    rows = await webhook_service.list_webhook_endpoints(uow, user)
+    return [WebhookEndpointRead.model_validate(row) for row in rows]
+
+
+@router.post("/me/webhook-endpoints", response_model=WebhookEndpointWithSecret, status_code=201)
+async def create_webhook_endpoint(
+    payload: WebhookEndpointCreate,
+    user: CurrentUser,
+    uow: Uow,
+    request: Request,
+) -> WebhookEndpointWithSecret:
+    record, secret = await webhook_service.create_webhook_endpoint(
+        uow, user, payload, ip_address=_client_ip(request)
+    )
+    return _webhook_with_secret(record, secret)
+
+
+@router.patch("/me/webhook-endpoints/{endpoint_id}", response_model=WebhookEndpointRead)
+async def update_webhook_endpoint(
+    endpoint_id: uuid.UUID,
+    payload: WebhookEndpointUpdate,
+    user: CurrentUser,
+    uow: Uow,
+    request: Request,
+) -> WebhookEndpointRead:
+    record = await webhook_service.update_webhook_endpoint(
+        uow, user, endpoint_id, payload, ip_address=_client_ip(request)
+    )
+    return WebhookEndpointRead.model_validate(record)
+
+
+@router.delete("/me/webhook-endpoints/{endpoint_id}", status_code=204)
+async def delete_webhook_endpoint(
+    endpoint_id: uuid.UUID,
+    user: CurrentUser,
+    uow: Uow,
+    request: Request,
+) -> Response:
+    await webhook_service.delete_webhook_endpoint(
+        uow, user, endpoint_id, ip_address=_client_ip(request)
+    )
+    return Response(status_code=204)
+
+
+@router.post(
+    "/me/webhook-endpoints/{endpoint_id}/rotate-secret",
+    response_model=WebhookEndpointWithSecret,
+)
+async def rotate_webhook_secret(
+    endpoint_id: uuid.UUID,
+    user: CurrentUser,
+    uow: Uow,
+    request: Request,
+) -> WebhookEndpointWithSecret:
+    record, secret = await webhook_service.rotate_webhook_secret(
+        uow, user, endpoint_id, ip_address=_client_ip(request)
+    )
+    return _webhook_with_secret(record, secret)

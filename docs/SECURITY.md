@@ -53,6 +53,23 @@
 - Eventos `api_key.created`, `api_key.rotated` e `api_key.revoked` são
   auditados sem expor segredo/hash. CORS permite explicitamente `X-API-Key`.
 
+## Webhooks de saída
+
+- Endpoints por usuário (`webhook_endpoints`) gerenciados apenas por JWT; o
+  segredo de assinatura (`whsec_...`) é exibido uma única vez na criação ou
+  rotação e nunca em listagens, logs ou auditoria (`webhook_endpoint.*`).
+- Validação de URL bloqueia esquemas fora de `http`/`https`, credenciais na
+  URL, `localhost` e IPs privados/loopback/link-local/reservados/multicast por
+  padrão (mitigação de SSRF); `WEBHOOK_ALLOW_PRIVATE_NETWORKS=true` é apenas
+  para local/teste e HTTPS é obrigatório em produção. O worker não segue
+  redirects; restrinja também os CIDRs de egress no cluster.
+- Entrega assinada com HMAC-SHA256 em tempo constante no consumidor:
+  `sha256=HMAC(secret, "<timestamp>.<raw body>")` nos headers
+  `X-Webhook-Id/Event/Timestamp/Signature`; timeout configurável, retry com
+  backoff, dead-letter e replay administrativo auditado. Segredo nunca é
+  enviado no corpo; exclusão de conta remove os endpoints.
+- Cadastro de webhook por API key B2B não é permitido (JWT-only).
+
 ## MFA, captcha e auditoria
 
 - MFA TOTP (RFC 6238, 6 dígitos, 30 s, janela ±1) por usuário:
@@ -145,7 +162,8 @@
 - Logs não registram senhas, tokens ou corpos de requisição autenticada.
 - **Exclusão/anonimização** via `DELETE /api/v1/users/me` (senha obrigatória):
   e-mail vira `deleted+<id>@deleted.invalid`, nome é anonimizado, senha e MFA
-  são invalidados, endereços/carrinho/tokens são removidos e sessões revogadas;
+  são invalidados, endereços/carrinho/tokens/webhook endpoints são removidos e
+  sessões revogadas;
   pedidos permanecem para obrigações fiscais e a ação é auditada
   (`account.deleted`).
 - Retenção administrativa via CronJob `cleanup` (`CLEANUP_*_DAYS`); defina
@@ -170,6 +188,7 @@ Ingress, geração de links de e-mail e protocolo SMTP (starttls/login).
 - [ ] Captcha habilitado se houver exposição pública de cadastro/login
 - [ ] External Secrets/Kyverno/cosign ativos e imagens assinadas admitidas
 - [ ] E-mail transacional real (SMTP) testado e dead-letter monitorado
+- [ ] Webhooks de saída com HTTPS, URLs fora de faixas privadas e replay/dead-letter monitorados
 - [ ] Backup PITR + restore testado (`restore-drill` semanal ativo)
 - [ ] Alertas de SLO/5xx, latência, pool, webhooks, outbox e migração com runbooks
 - [ ] Scan de imagem, dependências, SAST e DAST sem críticos

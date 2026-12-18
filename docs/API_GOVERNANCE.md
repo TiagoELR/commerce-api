@@ -116,15 +116,51 @@ Endpoints obsoletos seguem um ciclo mínimo de **2 releases estáveis ou 90 dias
   checkout também usa a identidade da chave. Essas mudanças são aditivas e
   compatíveis com `v1`.
 
+## Webhooks de saída
+
+- **Gestão (JWT-only)** em `/api/v1/users/me/webhook-endpoints`:
+  - `GET` lista os endpoints do usuário (sem segredo);
+  - `POST` cria com `name`, `url`, `events` (mínimo 1, sem duplicatas) e
+    `active` (padrão `true`), retornando `secret` **uma única vez**;
+  - `PATCH /{id}` atualiza `name`/`url`/`events`/`active`;
+  - `DELETE /{id}` remove o endpoint (entregas pendentes são ignoradas);
+  - `POST /{id}/rotate-secret` gera novo segredo HMAC, exibido uma única vez.
+  - Criação, atualização, remoção e rotação registram
+    `webhook_endpoint.created|updated|deleted|secret_rotated` em `audit_logs`
+    sem nunca persistir o segredo; outro usuário recebe
+    `404 WEBHOOK_ENDPOINT_NOT_FOUND`. Exclusão de conta remove os endpoints.
+- **Validação de URL**: somente `http`/`https`, sem credenciais/whitespace,
+  host obrigatório e porta válida; em produção exige HTTPS. Por padrão rejeita
+  `localhost`, loopback, IPs privados/link-local/reservados/multicast
+  (`400 INVALID_WEBHOOK_URL`) para mitigar SSRF; `WEBHOOK_ALLOW_PRIVATE_NETWORKS=true`
+  existe apenas para testes/locais. O worker não segue redirects.
+- **Eventos**: `order.created`, `order.paid`, `order.cancelled`,
+  `order.shipped`, `order.delivered`, `payment.succeeded` e `payment.failed`.
+  Cada evento é enfileirado no outbox (`webhook.delivery`) na mesma transação da
+  mudança de pedido/pagamento, apenas para endpoints ativos inscritos no evento;
+  rollback do domínio não deixa evento órfão.
+- **Envelope e assinatura**: `POST` JSON `{id, event, created_at, api_version,
+  data}` com headers `X-Webhook-Id`, `X-Webhook-Event`,
+  `X-Webhook-Timestamp` (unix) e `X-Webhook-Signature:
+  sha256=HMAC_SHA256(secret, "<timestamp>.<raw body>")`. O consumidor deve
+  validar a assinatura em tempo constante e rejeitar timestamps antigos;
+  entregas são **at-least-once** e `id` é estável entre retries (idempotência).
+- **Entrega e replay**: timeout `WEBHOOK_TIMEOUT_SECONDS` (padrão 10s); `2xx`
+  confirma; erro de rede/timeout/não-`2xx` agenda retry com backoff
+  `min(2^attempts, 300)` até `WEBHOOK_MAX_ATTEMPTS` (padrão 5) e depois move
+  para dead-letter. Administradores listam em
+  `GET /api/v1/admin/outbox/dead-letters` e reprocessam via
+  `POST /api/v1/admin/outbox/dead-letters/{id}/retry` (zera tentativas,
+  auditoria `outbox.requeued`). Endpoint desativado/removido após o enqueue
+  faz a entrega ser ignorada sem erro. Recursos de gestão continuam exclusivos
+  de JWT; `X-API-Key` não acessa webhooks.
+
 ## Evolução planejada
 
-Itens de roadmap restantes para a superfície B2B/plataforma:
+Item de roadmap restante para a superfície B2B/plataforma:
 
-- **Webhooks de saída assinados**: assinaturas de eventos de pedido/pagamento
-  com HMAC, retry/backoff via outbox transacional, dead-letter e replay
-  administrativo.
 - **`Deprecation`/`Sunset` automáticos**: middleware baseado em metadados da
   rota, com testes de contrato.
 
-Eles seguem a política de versionamento acima e entram em `v1` de forma aditiva
-quando implementados.
+Segue a política de versionamento acima e entra em `v1` de forma aditiva quando
+implementado.

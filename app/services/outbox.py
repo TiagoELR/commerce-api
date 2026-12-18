@@ -16,6 +16,8 @@ logger = structlog.get_logger(__name__)
 
 TOPIC_VERIFICATION = "email.verification"
 TOPIC_RECOVERY = "email.password_reset"
+TOPIC_WEBHOOK = "webhook.delivery"
+RETRYABLE_TOPICS = frozenset({TOPIC_VERIFICATION, TOPIC_RECOVERY, TOPIC_WEBHOOK})
 
 
 async def enqueue_verification(uow: UnitOfWork, *, to: str, token: str) -> None:
@@ -35,6 +37,12 @@ async def enqueue_password_reset(uow: UnitOfWork, *, to: str, token: str) -> Non
 
 
 async def _deliver(message: OutboxMessage) -> None:
+    if message.topic == TOPIC_WEBHOOK:
+        # Imported lazily to keep the webhook service free to import topic names.
+        from app.services.webhooks import deliver_webhook
+
+        await deliver_webhook(message)
+        return
     to = str(message.payload.get("to", ""))
     token = str(message.payload.get("token", ""))
     if not to or not token:

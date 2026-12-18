@@ -8,6 +8,7 @@ import uuid
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from decimal import Decimal
+from typing import Any
 
 import structlog
 
@@ -17,13 +18,14 @@ from app.core.metrics import ORDER_VALUE, ORDERS_CREATED, ORDERS_PAID, PAYMENT_W
 from app.core.observability import annotate_current_span
 from app.db.uow import UnitOfWork
 from app.models.coupon import CouponRedemption
-from app.models.enums import CartStatus, OrderStatus
+from app.models.enums import CartStatus, OrderStatus, WebhookEventType
 from app.models.idempotency import StockMovement
 from app.models.order import Order, OrderItem
 from app.models.user import User
 from app.payments.base import PaymentEventType, PaymentIntent, PaymentProvider
 from app.payments.registry import get_payment_provider
 from app.schemas.order import OrderCreate
+from app.services import webhooks as webhook_service
 from app.services.coupons import validate_coupon
 
 logger = structlog.get_logger(__name__)
@@ -41,6 +43,46 @@ _TRANSITIONS: dict[OrderStatus, set[OrderStatus]] = {
 
 def _order_number() -> str:
     return f"ORD-{secrets.token_hex(5).upper()}"
+
+
+def _money(value: Decimal) -> str:
+    return f"{value:.2f}"
+
+
+def _iso(value: datetime | None) -> str | None:
+    return value.isoformat() if value is not None else None
+
+
+def _order_event_payload(order: Order) -> dict[str, Any]:
+    """JSON-safe order snapshot included in outgoing webhook data."""
+    return {
+        "id": str(order.id),
+        "number": order.number,
+        "status": order.status.value,
+        "user_id": str(order.user_id),
+        "subtotal": _money(order.subtotal),
+        "discount_total": _money(order.discount_total),
+        "shipping_total": _money(order.shipping_total),
+        "total": _money(order.total),
+        "currency": order.currency,
+        "payment_provider": order.payment_provider,
+        "payment_reference": order.payment_reference,
+        "shipping_address": order.shipping_address,
+        "items": [
+            {
+                "product_id": str(item.product_id) if item.product_id else None,
+                "sku": item.sku,
+                "name": item.name,
+                "unit_price": _money(item.unit_price),
+                "quantity": item.quantity,
+                "line_total": _money(item.line_total),
+            }
+            for item in order.items
+        ],
+        "created_at": _iso(order.created_at),
+        "paid_at": _iso(order.paid_at),
+        "cancelled_at": _iso(order.cancelled_at),
+    }
 
 
 async def _create_payment(
@@ -192,6 +234,12 @@ async def create_order(uow: UnitOfWork, user: User, data: OrderCreate) -> tuple[
         customer_email=user.email,
     )
     order.payment_reference = intent.reference
+    await webhook_service.emit_event(
+        uow,
+        user_id=user.id,
+        event=WebhookEventType.ORDER_CREATED,
+        data=_order_event_payload(order),
+    )
     await uow.commit()
     ORDERS_CREATED.labels(currency=order.currency).inc()
     ORDER_VALUE.labels(currency=order.currency).observe(float(total))
@@ -219,6 +267,12 @@ async def cancel_order(uow: UnitOfWork, user: User, order_id: uuid.UUID) -> Orde
     order.status = OrderStatus.CANCELLED
     order.cancelled_at = datetime.now(UTC)
     await _restore_stock(uow, order, "order_cancelled")
+    await webhook_service.emit_event(
+        uow,
+        user_id=user.id,
+        event=WebhookEventType.ORDER_CANCELLED,
+        data=_order_event_payload(order),
+    )
     await uow.commit()
     return order
 
@@ -281,6 +335,34 @@ async def handle_payment_webhook(
             order_status=order.status.value,
         )
 
+    if outcome == "paid":
+        data = _order_event_payload(order)
+        await webhook_service.emit_event(
+            uow,
+            user_id=order.user_id,
+            event=WebhookEventType.ORDER_PAID,
+            data=data,
+        )
+        await webhook_service.emit_event(
+            uow,
+            user_id=order.user_id,
+            event=WebhookEventType.PAYMENT_SUCCEEDED,
+            data=data,
+        )
+    elif outcome == "failed":
+        data = _order_event_payload(order)
+        await webhook_service.emit_event(
+            uow,
+            user_id=order.user_id,
+            event=WebhookEventType.ORDER_CANCELLED,
+            data=data,
+        )
+        await webhook_service.emit_event(
+            uow,
+            user_id=order.user_id,
+            event=WebhookEventType.PAYMENT_FAILED,
+            data=data,
+        )
     await uow.commit()
     PAYMENT_WEBHOOKS.labels(provider=provider.name, result=outcome).inc()
     return True
@@ -304,5 +386,18 @@ async def update_order_status(uow: UnitOfWork, order_id: uuid.UUID, target: Orde
         order.paid_at = datetime.now(UTC)
         ORDERS_PAID.labels(currency=order.currency).inc()
     order.status = target
+    event = {
+        OrderStatus.PAID: WebhookEventType.ORDER_PAID,
+        OrderStatus.SHIPPED: WebhookEventType.ORDER_SHIPPED,
+        OrderStatus.DELIVERED: WebhookEventType.ORDER_DELIVERED,
+        OrderStatus.CANCELLED: WebhookEventType.ORDER_CANCELLED,
+    }.get(target)
+    if event is not None:
+        await webhook_service.emit_event(
+            uow,
+            user_id=order.user_id,
+            event=event,
+            data=_order_event_payload(order),
+        )
     await uow.commit()
     return order

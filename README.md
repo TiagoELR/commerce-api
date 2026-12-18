@@ -162,6 +162,9 @@ locais e troubleshooting em [docs/LOAD_TESTING.md](docs/LOAD_TESTING.md).
 | GET · POST | `/api/v1/users/me/api-keys` | Lista/cria API keys B2B (segredo exibido só na criação) |
 | POST | `/api/v1/users/me/api-keys/{id}/rotate` | Rotaciona a chave (revoga a anterior) |
 | DELETE | `/api/v1/users/me/api-keys/{id}` | Revoga a chave imediatamente |
+| GET · POST | `/api/v1/users/me/webhook-endpoints` | Lista/cria endpoints de webhooks de saída |
+| PATCH · DELETE | `/api/v1/users/me/webhook-endpoints/{id}` | Atualiza/remove endpoint |
+| POST | `/api/v1/users/me/webhook-endpoints/{id}/rotate-secret` | Rotaciona o segredo HMAC (exibido uma vez) |
 | GET | `/api/v1/products` | Catálogo com busca/paginação |
 | GET | `/api/v1/cart` | Carrinho atual |
 | POST | `/api/v1/cart/items` | Adiciona item |
@@ -203,6 +206,31 @@ rotacionada/revogada, é auditada e limitada a 120 req/60s por hash. Endpoints
 de perfil, gestão de chaves, auth e admin continuam exclusivos de JWT. Detalhes
 em [`docs/API_GOVERNANCE.md`](docs/API_GOVERNANCE.md#api-keys-b2b).
 
+### Webhooks de saída
+
+Cadastre endpoints (JWT-only) em `/api/v1/users/me/webhook-endpoints` com URL
+HTTP/HTTPS, lista de eventos e segredo HMAC exibido apenas na criação/rotação.
+Eventos de pedido/pagamento (`order.created|paid|cancelled|shipped|delivered`,
+`payment.succeeded|failed`) são gravados no outbox na **mesma transação** da
+mudança de estado e entregues pelo worker com assinatura:
+
+```text
+X-Webhook-Id: <event_id>
+X-Webhook-Event: order.paid
+X-Webhook-Timestamp: <unix seconds>
+X-Webhook-Signature: sha256=HMAC_SHA256(secret, "<timestamp>.<raw body>")
+```
+
+Respostas `2xx` confirmam a entrega; erros de rede, timeout (10s) ou não-`2xx`
+geram retry com backoff `min(2^attempts, 300)` até `WEBHOOK_MAX_ATTEMPTS` e
+depois dead-letter, com replay por
+`POST /api/v1/admin/outbox/dead-letters/{id}/retry` (auditado). URLs com
+localhost/IPs privados são rejeitadas por padrão (SSRF;
+`WEBHOOK_ALLOW_PRIVATE_NETWORKS=true` apenas em teste/local) e HTTPS é
+obrigatório em produção. O segredo nunca aparece em listagens, logs ou
+auditoria; exclusão de conta remove os endpoints. Detalhes em
+[`docs/API_GOVERNANCE.md`](docs/API_GOVERNANCE.md#webhooks-de-saída).
+
 ## Decisões relevantes
 
 - **Repository + Unit of Work**: rotas não conhecem SQL; serviços controlam a
@@ -225,6 +253,10 @@ em [`docs/API_GOVERNANCE.md`](docs/API_GOVERNANCE.md#api-keys-b2b).
 - **API keys B2B**: hash SHA-256 persistido, segredo exibido uma vez, escopos
   por endpoint, expiração obrigatória, rotação/revogação auditadas e aceitação
   de `X-API-Key` apenas em endpoints selecionados; gestão e admin exigem JWT.
+- **Webhooks de saída assinados**: eventos de pedido/pagamento enfileirados no
+  outbox na transação de origem, entrega HTTP com HMAC-SHA256 sobre
+  `timestamp.corpo`, timeout, retry/backoff, dead-letter e replay admin; URLs
+  privadas bloqueadas por padrão (SSRF) e segredo exibido só na criação/rotação.
 - **Rotação de chaves JWT**: `JWT_KEYS`/`JWT_ACTIVE_KID` assinam com `kid` e
   aceitam chaves antigas durante a janela de rotação.
 - **MFA/captcha/auditoria**: TOTP sem dependências extras; admins podem exigir
@@ -239,8 +271,10 @@ em [`docs/API_GOVERNANCE.md`](docs/API_GOVERNANCE.md#api-keys-b2b).
 
 Com `EMAIL_DELIVERY=outbox` (padrão no Kubernetes), a API apenas grava o
 payload em `outbox_messages`; o `commerce-worker` entrega com até 5 tentativas
-(backoff `2^n`, teto de 5 min) e marca `failed` ao esgotar. Mensagens presas em
-`processing` (worker morto) voltam para `pending` após o visibility timeout.
+(backoff `2^n`, teto de 5 min) e marca `failed` ao esgotar. Webhooks de saída
+usam o mesmo worker/outbox (tópico `webhook.delivery`), com timeout
+`WEBHOOK_TIMEOUT_SECONDS` e orçamento `WEBHOOK_MAX_ATTEMPTS`. Mensagens presas
+em `processing` (worker morto) voltam para `pending` após o visibility timeout.
 
 ```bash
 # local: worker e limpeza

@@ -97,6 +97,9 @@ class Settings(BaseSettings):
     outbox_batch_size: int = 20
     outbox_max_attempts: int = 5
     outbox_visibility_timeout_seconds: int = 300
+    webhook_timeout_seconds: float = 10.0
+    webhook_max_attempts: int = 5
+    webhook_allow_private_networks: bool = False
     worker_metrics_port: int = 9100
     cleanup_idempotency_days: int = 7
     cleanup_outbox_days: int = 30
@@ -134,6 +137,10 @@ class Settings(BaseSettings):
             raise ValueError("OUTBOX_BATCH_SIZE and OUTBOX_MAX_ATTEMPTS must be positive")
         if self.outbox_poll_seconds <= 0:
             raise ValueError("OUTBOX_POLL_SECONDS must be positive")
+        if self.webhook_timeout_seconds <= 0:
+            raise ValueError("WEBHOOK_TIMEOUT_SECONDS must be positive")
+        if self.webhook_max_attempts < 1:
+            raise ValueError("WEBHOOK_MAX_ATTEMPTS must be positive")
         if self.payment_provider_timeout_seconds <= 0:
             raise ValueError("PAYMENT_PROVIDER_TIMEOUT_SECONDS must be positive")
         if self.smtp_timeout_seconds <= 0:

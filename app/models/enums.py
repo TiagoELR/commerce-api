@@ -41,6 +41,16 @@ class CouponType(str, enum.Enum):
     FIXED = "fixed"
 
 
+class WebhookEventType(str, enum.Enum):
+    ORDER_CREATED = "order.created"
+    ORDER_PAID = "order.paid"
+    ORDER_CANCELLED = "order.cancelled"
+    ORDER_SHIPPED = "order.shipped"
+    ORDER_DELIVERED = "order.delivered"
+    PAYMENT_SUCCEEDED = "payment.succeeded"
+    PAYMENT_FAILED = "payment.failed"
+
+
 def enum_column(enum_cls: type[enum.Enum], name: str, length: int = 24) -> SAEnum:
     """Store enum values in a VARCHAR + CHECK constraint (cheap migrations)."""
     return SAEnum(

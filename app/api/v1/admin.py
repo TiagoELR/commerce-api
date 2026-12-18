@@ -33,6 +33,7 @@ from app.services import audit as audit_service
 from app.services import catalog as catalog_service
 from app.services import coupons as coupon_service
 from app.services import orders as order_service
+from app.services.outbox import RETRYABLE_TOPICS
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 
@@ -338,7 +339,7 @@ async def retry_outbox_dead_letter(
         raise NotFoundError("OUTBOX_MESSAGE_NOT_FOUND", "Outbox message not found")
     if message.status != FAILED:
         raise ConflictError("OUTBOX_MESSAGE_NOT_FAILED", "Message is not in the dead-letter state")
-    if message.topic not in ("email.verification", "email.password_reset"):
+    if message.topic not in RETRYABLE_TOPICS:
         raise AppError("UNKNOWN_OUTBOX_TOPIC", "Unknown outbox topic", status_code=400)
     message = await uow.outbox.requeue(message)
     audit_service.record(

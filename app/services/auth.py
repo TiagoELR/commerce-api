@@ -190,6 +190,7 @@ async def delete_account(
     await uow.carts.delete_for_user(user.id)
     await uow.refresh_tokens.revoke_all_for_user(user.id, "account_deleted")
     await uow.api_keys.revoke_all_for_user(user.id, "account_deleted")
+    await uow.webhook_endpoints.delete_all_for_user(user.id)
     await uow.email_tokens.delete_all_for_user(user.id)
     await uow.password_reset_tokens.delete_all_for_user(user.id)
     audit_service.record(

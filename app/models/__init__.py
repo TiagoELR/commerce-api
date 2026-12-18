@@ -16,6 +16,7 @@ from app.models.user import (
     RefreshToken,
     User,
 )
+from app.models.webhook import WebhookEndpoint
 
 __all__ = [
     "Address",
@@ -38,4 +39,5 @@ __all__ = [
     "RefreshToken",
     "StockMovement",
     "User",
+    "WebhookEndpoint",
 ]

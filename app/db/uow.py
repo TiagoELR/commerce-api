@@ -19,6 +19,7 @@ from app.repositories.tokens import (
     RefreshTokenRepository,
 )
 from app.repositories.users import UserRepository
+from app.repositories.webhooks import WebhookEndpointRepository
 
 
 class UnitOfWork:
@@ -40,6 +41,7 @@ class UnitOfWork:
         self.stock_movements = StockMovementRepository(session)
         self.outbox = OutboxRepository(session)
         self.audit = AuditLogRepository(session)
+        self.webhook_endpoints = WebhookEndpointRepository(session)
 
     async def commit(self) -> None:
         await self.session.commit()

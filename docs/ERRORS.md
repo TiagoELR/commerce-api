@@ -65,6 +65,19 @@ resposta de criação/rotação; a listagem expõe apenas prefixo, escopos, data
 `last_used_at`. Escopos e endpoints estão em
 [`API_GOVERNANCE.md`](API_GOVERNANCE.md#api-keys-b2b).
 
+### Webhooks de saída
+
+| HTTP | `code` | Quando |
+|---|---|---|
+| 400 | `INVALID_WEBHOOK_URL` | URL fora de `http`/`https`, com credenciais, localhost/IP privado (salvo `WEBHOOK_ALLOW_PRIVATE_NETWORKS`), ou HTTP em produção |
+| 404 | `WEBHOOK_ENDPOINT_NOT_FOUND` | Endpoint inexistente ou de outro usuário |
+| 422 | `VALIDATION_ERROR` | Eventos vazios/desconhecidos, nome/URL inválidos ou payload inválido |
+
+Gestão em `/api/v1/users/me/webhook-endpoints` é exclusiva de JWT; segredo
+aparece só na criação/rotação. Dead-letters de webhooks aparecem em
+`/api/v1/admin/outbox/dead-letters` e são reprocessados pelo retry
+administrativo (`OUTBOX_MESSAGE_*`/`UNKNOWN_OUTBOX_TOPIC`).
+
 ### MFA, captcha e exclusão de conta
 
 | HTTP | `code` | Quando |

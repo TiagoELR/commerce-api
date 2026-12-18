@@ -15,7 +15,7 @@ psql -d "$SOURCE_DB" -v ON_ERROR_STOP=1 -c "CREATE DATABASE ${RESTORE_DB}" >/dev
 
 pg_dump -d "$SOURCE_DB" --clean --if-exists --no-owner | psql -d "$RESTORE_DB" -v ON_ERROR_STOP=1 >/dev/null
 
-for table in alembic_version users products orders order_items idempotency_keys audit_logs outbox_messages api_keys; do
+for table in alembic_version users products orders order_items idempotency_keys audit_logs outbox_messages api_keys webhook_endpoints; do
   source_count=$(psql -d "$SOURCE_DB" -tAc "SELECT count(*) FROM ${table}")
   restore_count=$(psql -d "$RESTORE_DB" -tAc "SELECT count(*) FROM ${table}")
   if [ "$source_count" != "$restore_count" ]; then

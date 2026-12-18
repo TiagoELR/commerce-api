@@ -54,7 +54,7 @@ spec:
       ports:
         - protocol: TCP
           port: 1025
-    # SMTP and provider APIs.
+    # SMTP, provider APIs and outgoing HTTPS webhook deliveries.
     - to:
         - ipBlock:
             cidr: 0.0.0.0/0
