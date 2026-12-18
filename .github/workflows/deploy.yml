@@ -1,0 +1,103 @@
+name: deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Target overlay
+        required: true
+        type: choice
+        options:
+          - staging
+          - production
+      image_tag:
+        description: Immutable image tag produced by the ci workflow (e.g. sha-abc1234)
+        required: true
+        type: string
+
+concurrency:
+  group: deploy-${{ inputs.environment }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  packages: read
+  id-token: write
+
+jobs:
+  promote:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    # Configure required reviewers/secrets per GitHub Environment
+    # (staging: auto, production: manual approval + protected branch).
+    environment: ${{ inputs.environment }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@v4
+
+      - name: Verify image signature
+        env:
+          IMAGE_TAG: ${{ inputs.image_tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          cosign verify \
+            "ghcr.io/${REPO}:${IMAGE_TAG}" \
+            --certificate-identity-regexp "^https://github.com/${REPO}/.github/workflows/ci.yml@refs/(heads/main|tags/v.*)$" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com
+
+      - name: Install kustomize
+        run: |
+          curl -fsSL "https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2Fv5.8.3/kustomize_v5.8.3_linux_amd64.tar.gz" | sudo tar -xz -C /usr/local/bin kustomize
+
+      - name: Pin overlay image tag
+        env:
+          ENVIRONMENT: ${{ inputs.environment }}
+          IMAGE_TAG: ${{ inputs.image_tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          cd "deploy/k8s/overlays/${ENVIRONMENT}"
+          kustomize edit set image \
+            "ghcr.io/your-org/commerce-api=ghcr.io/${REPO}:${IMAGE_TAG}"
+
+      - name: Commit and push promotion
+        id: promote
+        env:
+          ENVIRONMENT: ${{ inputs.environment }}
+          IMAGE_TAG: ${{ inputs.image_tag }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git diff --quiet; then
+            echo "Overlay already pinned to ${IMAGE_TAG}"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git add "deploy/k8s/overlays/${ENVIRONMENT}/kustomization.yaml"
+          git commit -m "chore(deploy): promote ${IMAGE_TAG} to ${ENVIRONMENT} [skip ci]"
+          git push origin HEAD:main
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Wait for Argo CD sync
+        if: steps.promote.outputs.changed == 'true' && secrets.ARGOCD_SERVER != ''
+        env:
+          ARGOCD_SERVER: ${{ secrets.ARGOCD_SERVER }}
+          ARGOCD_AUTH_TOKEN: ${{ secrets.ARGOCD_AUTH_TOKEN }}
+          APP: commerce-${{ inputs.environment }}
+        run: |
+          curl -fsSL https://github.com/argoproj/argo-cd/releases/download/v2.13.3/argocd-linux-amd64 -o /usr/local/bin/argocd
+          chmod +x /usr/local/bin/argocd
+          argocd app wait "$APP" --sync --health --timeout 600
+
+      - name: Roll back promotion on failed sync
+        if: failure() && steps.promote.outputs.changed == 'true'
+        env:
+          ENVIRONMENT: ${{ inputs.environment }}
+          IMAGE_TAG: ${{ inputs.image_tag }}
+        run: |
+          git revert --no-edit HEAD
+          git push origin HEAD:main
+          echo "::error::Sync failed; revert commit pushed for ${ENVIRONMENT} (${IMAGE_TAG})."

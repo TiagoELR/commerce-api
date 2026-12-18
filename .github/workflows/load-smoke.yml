@@ -1,0 +1,80 @@
+name: load-smoke
+
+on:
+  schedule:
+    - cron: "0 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: commerce
+          POSTGRES_PASSWORD: commerce
+          POSTGRES_DB: commerce
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U commerce -d commerce"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+    env:
+      SECRET_KEY: load-smoke-secret-key-with-32-chars-minimum
+      ENVIRONMENT: staging
+      DATABASE_URL: postgresql+asyncpg://commerce:commerce@localhost:5432/commerce
+      REDIS_URL: redis://localhost:6379/0
+      ALLOWED_HOSTS: '["localhost","127.0.0.1"]'
+      CORS_ORIGINS: '["http://localhost:3000"]'
+      EMAIL_BACKEND: console
+      DOCS_ENABLED: "false"
+      RATE_LIMIT_ENABLED: "true"
+      BASE_URL: http://127.0.0.1:8000
+      HOST_HEADER: 127.0.0.1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v10
+        with:
+          version: "0.13.15"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - name: Install
+        run: uv sync --frozen
+      - name: Migrate
+        run: uv run alembic upgrade head
+      - name: Start API
+        run: |
+          uv run uvicorn app.main:app --host 127.0.0.1 --port 8000 >/tmp/api.log 2>&1 &
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8000/health/ready >/dev/null; then
+              exit 0
+            fi
+            sleep 1
+          done
+          cat /tmp/api.log >&2
+          exit 1
+      - name: Run k6 smoke with SLO thresholds
+        run: ./load/run.sh scenarios/smoke.js
+      - name: Upload API logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: api-logs
+          path: /tmp/api.log
+          if-no-files-found: ignore

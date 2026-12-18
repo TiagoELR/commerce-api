@@ -57,6 +57,12 @@ jobs:
           uv run alembic check
       - name: Tests + coverage
         run: uv run pytest -q --cov=app --cov-report=term --cov-report=xml
+      - name: OpenAPI snapshot is up to date
+        run: uv run python scripts/dump_openapi.py --check
+      - name: Prometheus rules render is up to date
+        run: |
+          uv run python scripts/render_prometheus_rules.py
+          git diff --exit-code deploy/observability/prometheus-rules-local.yaml
       - name: Upload coverage
         if: always()
         uses: actions/upload-artifact@v4
@@ -91,6 +97,120 @@ jobs:
           severity: CRITICAL,HIGH
           ignore-unfixed: true
           exit-code: "1"
+
+  sast:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v10
+        with:
+          version: "0.13.15"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - name: Install
+        run: uv sync --frozen --extra dev
+      - name: Bandit (Python security lint)
+        run: uv tool run --from bandit==1.8.3 bandit -r app -ll -q
+      - name: Semgrep (SAST)
+        run: |
+          uv tool run --from semgrep==1.100.0 semgrep scan \
+            --config p/python --config p/fastapi \
+            --error --exclude tests --exclude .venv app
+
+  openapi:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Install oasdiff
+        run: |
+          curl -fsSL "https://github.com/oasdiff/oasdiff/releases/download/v1.46.0/oasdiff_1.46.0_linux_amd64.tar.gz" | sudo tar -xz -C /usr/local/bin oasdiff
+      - name: Check breaking OpenAPI changes
+        run: |
+          mkdir -p /tmp/openapi
+          if git cat-file -e "origin/${{ github.base_ref }}:docs/openapi.json" 2>/dev/null; then
+            git show "origin/${{ github.base_ref }}:docs/openapi.json" > /tmp/openapi/base.json
+            oasdiff breaking /tmp/openapi/base.json docs/openapi.json --fail-on ERR
+          else
+            echo "No base OpenAPI snapshot on target branch; skipping diff."
+          fi
+
+  dast:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: commerce
+          POSTGRES_PASSWORD: commerce
+          POSTGRES_DB: commerce
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U commerce -d commerce"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+    env:
+      SECRET_KEY: dast-secret-key-with-at-least-32-characters
+      ENVIRONMENT: staging
+      DATABASE_URL: postgresql+asyncpg://commerce:commerce@localhost:5432/commerce
+      REDIS_URL: redis://localhost:6379/0
+      ALLOWED_HOSTS: '["localhost","127.0.0.1"]'
+      CORS_ORIGINS: '["http://localhost:3000"]'
+      EMAIL_BACKEND: console
+      DOCS_ENABLED: "true"
+      RATE_LIMIT_ENABLED: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v10
+        with:
+          version: "0.13.15"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - name: Install
+        run: uv sync --frozen
+      - name: Migrate
+        run: uv run alembic upgrade head
+      - name: Start API
+        run: |
+          uv run uvicorn app.main:app --host 127.0.0.1 --port 8000 >/tmp/api.log 2>&1 &
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8000/health/ready >/dev/null; then
+              exit 0
+            fi
+            sleep 1
+          done
+          cat /tmp/api.log >&2
+          exit 1
+      - name: OWASP ZAP baseline scan
+        run: |
+          mkdir -p zap
+          docker run --rm --network host \
+            -v "$PWD/zap:/zap/wrk:rw" \
+            ghcr.io/zaproxy/zaproxy:stable \
+            zap-baseline.py -t http://127.0.0.1:8000/ -r zap-report.html -I
+      - name: Upload ZAP report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: zap-report
+          path: zap/zap-report.html
+          if-no-files-found: ignore
 
   manifests:
     runs-on: ubuntu-latest

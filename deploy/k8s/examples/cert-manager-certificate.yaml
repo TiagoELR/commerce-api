@@ -1,0 +1,31 @@
+# Example cert-manager Issuer + Certificate (not applied by Kustomize).
+# Use this instead of a manually managed TLS Secret in production/staging.
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: letsencrypt-prod
+spec:
+  acme:
+    email: ops@example.com
+    server: https://acme-v02.api.letsencrypt.org/directory
+    privateKeySecretRef:
+      name: letsencrypt-prod-account-key
+    solvers:
+      - http01:
+          ingress:
+            class: nginx
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: commerce-api-tls
+  namespace: commerce
+spec:
+  secretName: commerce-api-tls
+  issuerRef:
+    name: letsencrypt-prod
+    kind: ClusterIssuer
+  dnsNames:
+    - api.your-domain.com
+  duration: 2160h
+  renewBefore: 360h

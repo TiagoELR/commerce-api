@@ -1,0 +1,15 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: commerce-api-config
+data:
+  ENVIRONMENT: "staging"
+  DOCS_ENABLED: "true"
+  CORS_ORIGINS: '["https://www.staging.example.com"]'
+  ALLOWED_HOSTS: '["api.staging.example.com"]'
+  FORWARDED_ALLOW_IPS: "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
+  FRONTEND_URL: "https://www.staging.example.com"
+  OTEL_ENABLED: "true"
+  OTEL_TRACES_SAMPLE_RATIO: "0.5"
+  ADMIN_MFA_REQUIRED: "true"
+  CAPTCHA_PROVIDER: "none"

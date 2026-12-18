@@ -4,7 +4,7 @@ KUSTOMIZE ?= kustomize
 KUBECONFORM ?= kubeconform
 K8S_VERSION ?= 1.34.0
 
-.PHONY: help install run worker cleanup test cov lint fmt type migrate revision up down logs admin lock audit k8s-forward k8s-deploy k8s-status k8s-validate cluster-up cluster-status cluster-forward backup-bootstrap backup-full backup-diff backup-check backup-info restore-drill load-seed load-login load-checkout-hot load-checkout-race load-webhooks load-all
+.PHONY: help install run worker cleanup test cov lint fmt type migrate revision up down logs admin lock audit openapi openapi-check k8s-forward k8s-deploy k8s-status k8s-validate cluster-up cluster-status cluster-forward backup-bootstrap backup-full backup-diff backup-check backup-info restore-drill load-seed load-login load-checkout-hot load-checkout-race load-webhooks load-smoke load-all
 
 help:
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "%-20s %s\n", $$1, $$2}'
@@ -32,6 +32,15 @@ lock: ## Regenerate uv.lock after changing dependencies
 
 audit: ## Audit installed dependencies for known vulnerabilities
 	$(UV) run pip-audit --skip-editable --progress-spinner off
+
+openapi: ## Regenerate docs/openapi.json snapshot
+	$(UV) run python scripts/dump_openapi.py
+
+openapi-check: ## Verify docs/openapi.json matches the application
+	$(UV) run python scripts/dump_openapi.py --check
+
+observability-rules: ## Render local Prometheus rules from the PrometheusRule CRD
+	$(UV) run python scripts/render_prometheus_rules.py
 
 lint: ## Lint and format check
 	$(UV) run ruff check . && $(UV) run ruff format --check .
@@ -83,9 +92,11 @@ k8s-status: ## Show local Kubernetes resources
 	kubectl -n commerce get pods,svc,configmap,pvc,cronjob
 
 k8s-validate: ## Validate Kubernetes manifests (kustomize + kubeconform)
-	for dir in deploy/k8s/overlays/local deploy/k8s/overlays/production \
+	for dir in deploy/k8s/overlays/local deploy/k8s/overlays/staging \
+		deploy/k8s/overlays/production \
 		deploy/k8s/backup/overlays/local deploy/k8s/backup/overlays/production \
-		deploy/k8s/platform; do \
+		deploy/k8s/platform \
+		deploy/k8s/platform/overlays/observability-production; do \
 		$(KUSTOMIZE) build "$$dir" | $(KUBECONFORM) -strict -summary -kubernetes-version $(K8S_VERSION) -; \
 	done
 	$(KUSTOMIZE) build deploy/gitops | $(KUBECONFORM) -strict -summary -ignore-missing-schemas -
@@ -122,6 +133,9 @@ load-checkout-race: ## k6 concurrent stock/coupon race (RACE_USERS=10)
 
 load-webhooks: ## k6 duplicate webhook race (VUS=20, WEBHOOK_SECRET required)
 	./load/run.sh scenarios/webhooks-concurrent.js
+
+load-smoke: ## k6 smoke test with SLO thresholds (catalog + health)
+	./load/run.sh scenarios/smoke.js
 
 load-all: ## Run all k6 load scenarios sequentially
 	./load/run.sh scenarios/login.js

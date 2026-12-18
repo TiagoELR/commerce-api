@@ -1,0 +1,9 @@
+# Replace with your real team/org slug. Code owners are requested on PRs and
+# can be combined with branch protection required reviews.
+* @your-org/platform-team
+
+/.github/workflows/ @your-org/platform-team
+/deploy/ @your-org/platform-team
+/app/core/security.py @your-org/platform-team
+/app/core/config.py @your-org/platform-team
+/app/services/auth.py @your-org/platform-team

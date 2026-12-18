@@ -1,0 +1,58 @@
+name: restore-drill
+
+on:
+  schedule:
+    - cron: "0 4 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  restore-drill:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: commerce
+          POSTGRES_PASSWORD: commerce
+          POSTGRES_DB: commerce
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U commerce -d commerce"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+    env:
+      SECRET_KEY: restore-drill-secret-key-with-32-chars-minimum
+      DATABASE_URL: postgresql+asyncpg://commerce:commerce@localhost:5432/commerce
+      PGHOST: localhost
+      PGPORT: "5432"
+      PGUSER: commerce
+      PGPASSWORD: commerce
+      PGDATABASE: commerce
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install PostgreSQL client
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends postgresql-client
+      - uses: astral-sh/setup-uv@v10
+        with:
+          version: "0.13.15"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - name: Install
+        run: uv sync --frozen
+      - name: Apply migrations
+        run: uv run alembic upgrade head
+      - name: Seed representative data
+        run: |
+          uv run python -m app.cli create-admin \
+            --email restore-drill@example.com \
+            --password "Restore-Drill-Password-123"
+      - name: Dump and restore into a clean database
+        run: bash scripts/ci_restore_drill.sh

@@ -12,6 +12,12 @@ data:
   DB_MAX_OVERFLOW: "20"
   DB_POOL_RECYCLE_SECONDS: "1800"
   RATE_LIMIT_ENABLED: "true"
+  RATE_LIMIT_GENERAL_LIMIT: "300"
+  RATE_LIMIT_GENERAL_WINDOW_SECONDS: "60"
+  RATE_LIMIT_CHECKOUT_LIMIT: "20"
+  RATE_LIMIT_CHECKOUT_WINDOW_SECONDS: "60"
+  RATE_LIMIT_WEBHOOK_LIMIT: "120"
+  RATE_LIMIT_WEBHOOK_WINDOW_SECONDS: "60"
   PAYMENT_PROVIDER: "fake"
   PAYMENT_PROVIDER_TIMEOUT_SECONDS: "10"
   CURRENCY: "BRL"
@@ -19,6 +25,9 @@ data:
   SMTP_HOST: "smtp.example.com"
   SMTP_PORT: "587"
   SMTP_STARTTLS: "true"
+  SMTP_TIMEOUT_SECONDS: "10"
+  CIRCUIT_BREAKER_FAILURE_THRESHOLD: "5"
+  CIRCUIT_BREAKER_RECOVERY_SECONDS: "30"
   EMAIL_FROM: "no-reply@example.com"
   FRONTEND_URL: "https://www.example.com"
   # outbox: API only enqueues; commerce-worker delivers with retry/backoff.
@@ -35,9 +44,9 @@ data:
   CORS_ORIGINS: '["https://www.example.com"]'
   # Must include the host used in Ingress and in probe Host headers.
   ALLOWED_HOSTS: '["api.example.com"]'
-  # Only trusted ingress/proxy CIDRs should be listed. "*" is acceptable only
-  # when NetworkPolicy prevents direct access to the pod.
-  FORWARDED_ALLOW_IPS: "*"
+  # Only trusted ingress/proxy CIDRs should be listed. Private cluster ranges
+  # cover typical pod networks; narrow to your ingress pod CIDR in production.
+  FORWARDED_ALLOW_IPS: "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
   # Observability. Enable in the production overlay and point at your collector.
   OTEL_ENABLED: "false"
   OTEL_SERVICE_NAME: "commerce-api"

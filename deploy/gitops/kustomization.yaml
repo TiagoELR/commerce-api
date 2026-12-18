@@ -4,4 +4,5 @@ kind: Kustomization
 #   kubectl apply -k deploy/gitops
 resources:
   - project.yaml
+  - application-staging.yaml
   - application-production.yaml

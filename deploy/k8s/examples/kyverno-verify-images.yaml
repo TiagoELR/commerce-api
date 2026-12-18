@@ -1,0 +1,53 @@
+# Example Kyverno admission policies (not applied by Kustomize).
+# Requires Kyverno in the cluster and public keyless verification configured.
+# The CI signs images with cosign keyless OIDC; this policy only admits images
+# from the allowed registry whose signature matches the CI workflow identity.
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: verify-commerce-api-images
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: verify-cosign-signature
+      match:
+        any:
+          - resources:
+              kinds:
+                - Pod
+              namespaces:
+                - commerce
+      verifyImages:
+        - imageReferences:
+            - "ghcr.io/your-org/commerce-api*"
+          attestors:
+            - entries:
+                - keyless:
+                    subject: "https://github.com/your-org/commerce-api/.github/workflows/ci.yml@refs/heads/main"
+                    issuer: "https://token.actions.githubusercontent.com"
+                    rekor:
+                      url: https://rekor.sigstore.dev
+---
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: restrict-commerce-registries
+spec:
+  validationFailureAction: Enforce
+  background: true
+  rules:
+    - name: allowed-registries
+      match:
+        any:
+          - resources:
+              kinds:
+                - Pod
+              namespaces:
+                - commerce
+      validate:
+        message: "Images must come from ghcr.io/your-org or an approved mirror."
+        pattern:
+          spec:
+            containers:
+              - image: "ghcr.io/your-org/* | registry.internal.example.com/*"
