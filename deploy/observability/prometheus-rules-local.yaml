@@ -1,6 +1,75 @@
 # Native Prometheus rules derived from prometheus-rules.yaml for the
 # local platform stack (loaded directly by Prometheus).
+# Regenerate with: make observability-rules
 groups:
+- name: commerce-api.slo
+  rules:
+  - record: commerce_api:slo_availability_ratio_5m
+    expr: "1 - (\n  sum by (job) (rate(http_requests_total{job=\"commerce-api\",status=~\"\
+      5..\"}[5m]))\n  /\n  clamp_min(sum by (job) (rate(http_requests_total{job=\"\
+      commerce-api\"}[5m])), 0.001)\n)\n"
+  - record: commerce_api:slo_availability_ratio_1h
+    expr: "1 - (\n  sum by (job) (rate(http_requests_total{job=\"commerce-api\",status=~\"\
+      5..\"}[1h]))\n  /\n  clamp_min(sum by (job) (rate(http_requests_total{job=\"\
+      commerce-api\"}[1h])), 0.001)\n)\n"
+  - record: commerce_api:slo_availability_ratio_6h
+    expr: "1 - (\n  sum by (job) (rate(http_requests_total{job=\"commerce-api\",status=~\"\
+      5..\"}[6h]))\n  /\n  clamp_min(sum by (job) (rate(http_requests_total{job=\"\
+      commerce-api\"}[6h])), 0.001)\n)\n"
+  - record: commerce_api:slo_latency_p95_5m
+    expr: "histogram_quantile(\n  0.95,\n  sum by (le, job) (\n    rate(http_request_duration_seconds_bucket{job=\"\
+      commerce-api\"}[5m])\n  )\n)\n"
+  - record: commerce_api:slo_error_budget_burn_5m
+    expr: '(1 - commerce_api:slo_availability_ratio_5m) / (1 - 0.999)
+
+      '
+  - record: commerce_api:slo_error_budget_burn_1h
+    expr: '(1 - commerce_api:slo_availability_ratio_1h) / (1 - 0.999)
+
+      '
+  - record: commerce_api:slo_error_budget_burn_6h
+    expr: '(1 - commerce_api:slo_availability_ratio_6h) / (1 - 0.999)
+
+      '
+  - alert: CommerceApiSLOFastBurn
+    expr: 'commerce_api:slo_error_budget_burn_5m > 14.4
+
+      and
+
+      commerce_api:slo_error_budget_burn_1h > 14.4
+
+      '
+    for: 2m
+    labels:
+      severity: critical
+    annotations:
+      summary: Availability SLO fast burn (14.4x)
+      description: Error budget is burning {{ $value | humanize }}x over 5m/1h.
+      runbook_url: https://github.com/your-org/commerce-api/blob/main/docs/RUNBOOKS.md#commerceapislofastburn
+  - alert: CommerceApiSLOSlowBurn
+    expr: 'commerce_api:slo_error_budget_burn_1h > 6
+
+      and
+
+      commerce_api:slo_error_budget_burn_6h > 6
+
+      '
+    for: 15m
+    labels:
+      severity: warning
+    annotations:
+      summary: Availability SLO slow burn (6x)
+      description: Error budget is burning {{ $value | humanize }}x over 1h/6h.
+      runbook_url: https://github.com/your-org/commerce-api/blob/main/docs/RUNBOOKS.md#commerceapisloslowburn
+  - alert: CommerceApiSLOLatencyBreach
+    expr: commerce_api:slo_latency_p95_5m > 0.5
+    for: 10m
+    labels:
+      severity: warning
+    annotations:
+      summary: p95 latency above 500ms SLO
+      description: p95 is {{ $value | humanizeDuration }} over 5m.
+      runbook_url: https://github.com/your-org/commerce-api/blob/main/docs/RUNBOOKS.md#commerceapislolatencybreach
 - name: commerce-api.availability
   rules:
   - alert: CommerceApiDown
@@ -11,6 +80,7 @@ groups:
     annotations:
       summary: commerce-api instance is down
       description: Prometheus cannot scrape {{ $labels.instance }}.
+      runbook_url: https://github.com/your-org/commerce-api/blob/main/docs/RUNBOOKS.md#commerceapidown
   - alert: CommerceApiHigh5xxRate
     expr: 'sum(rate(http_requests_total{job="commerce-api",status=~"5.."}[5m]))
 
@@ -27,6 +97,7 @@ groups:
     annotations:
       summary: 5xx rate above 1%
       description: Error ratio is {{ $value | humanizePercentage }} over 5m.
+      runbook_url: https://github.com/your-org/commerce-api/blob/main/docs/RUNBOOKS.md#commerceapihigh5xxrate
   - alert: CommerceApiLatencyP95High
     expr: "histogram_quantile(\n  0.95,\n  sum by (le) (\n    rate(http_request_duration_seconds_bucket{job=\"\
       commerce-api\"}[5m])\n  )\n) > 1\n"
@@ -36,6 +107,7 @@ groups:
     annotations:
       summary: p95 latency above 1s
       description: p95 is {{ $value | humanizeDuration }} over 5m.
+      runbook_url: https://github.com/your-org/commerce-api/blob/main/docs/RUNBOOKS.md#commerceapilatencyp95high
 - name: commerce-api.dependencies
   rules:
   - alert: CommerceApiDBPoolSaturated
@@ -56,6 +128,7 @@ groups:
       summary: Database pool above 80% utilization
       description: Checked-out connections are {{ $value | humanizePercentage }} of
         pool size.
+      runbook_url: https://github.com/your-org/commerce-api/blob/main/docs/RUNBOOKS.md#commerceapidbpoolsaturated
   - alert: CommerceApiDBPoolOverflow
     expr: sum(commerce_db_pool_connections{job="commerce-api",state="overflow"}) >
       0
@@ -66,6 +139,7 @@ groups:
       summary: Database pool is overflowing
       description: Overflow connections are in use; consider raising DB_POOL_SIZE
         or max_connections.
+      runbook_url: https://github.com/your-org/commerce-api/blob/main/docs/RUNBOOKS.md#commerceapidbpooloverflow
 - name: commerce-api.business
   rules:
   - alert: CommerceApiCheckoutFailureRate
@@ -85,6 +159,7 @@ groups:
     annotations:
       summary: More than 20% of checkouts are failing
       description: Failure ratio is {{ $value | humanizePercentage }} over 10m.
+      runbook_url: https://github.com/your-org/commerce-api/blob/main/docs/RUNBOOKS.md#commerceapicheckoutfailurerate
   - alert: CommerceApiWebhookFailures
     expr: "sum by (provider, result) (\n  rate(commerce_payment_webhooks_total{\n\
       \    job=\"commerce-api\",\n    result=~\"invalid_signature|invalid_webhook_payload|unsupported_payment_provider|payment_provider_error\"\
@@ -95,6 +170,7 @@ groups:
     annotations:
       summary: Payment webhooks are being rejected
       description: Provider={{ $labels.provider }} result={{ $labels.result }}.
+      runbook_url: https://github.com/your-org/commerce-api/blob/main/docs/RUNBOOKS.md#commerceapiwebhookfailures
   - alert: CommerceApiOutboxDeadLetters
     expr: "increase(commerce_outbox_messages_total{\n  job=~\"commerce-api|commerce-worker\"\
       ,\n  result=\"failed\"\n}[15m]) > 0\n"
@@ -104,6 +180,7 @@ groups:
     annotations:
       summary: Outbox messages exhausted retries
       description: Topic={{ $labels.topic }}. Inspect commerce-worker logs and outbox_messages.
+      runbook_url: https://github.com/your-org/commerce-api/blob/main/docs/RUNBOOKS.md#commerceapioutboxdeadletters
   - alert: CommerceApiMigrationFailed
     expr: 'kube_job_status_failed{job="kube-state-metrics", job_name=~"commerce-api-migrate.*"}
       > 0
@@ -115,6 +192,7 @@ groups:
       summary: Database migration job failed
       description: Job={{ $labels.job_name }} failed. Roll back the release and inspect
         migration logs.
+      runbook_url: https://github.com/your-org/commerce-api/blob/main/docs/RUNBOOKS.md#commerceapimigrationfailed
   - alert: CommerceApiNoPaidOrders
     expr: 'increase(commerce_orders_paid_total{job="commerce-api"}[1h]) == 0
 
@@ -129,3 +207,4 @@ groups:
     annotations:
       summary: Orders created but none paid in the last hour
       description: Check the payment provider, webhook endpoint and signature secret.
+      runbook_url: https://github.com/your-org/commerce-api/blob/main/docs/RUNBOOKS.md#commerceapinopaidorders

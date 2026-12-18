@@ -7,16 +7,23 @@ metadata:
 data:
   alertmanager.yml: |
     global:
+      resolve_timeout: 5m
       smtp_smarthost: mailpit.mail.svc.cluster.local:1025
       smtp_from: alertmanager@commerce.local
       smtp_require_tls: false
 
     route:
       receiver: mailpit
-      group_by: ["alertname", "namespace"]
+      group_by: ["alertname", "namespace", "severity"]
       group_wait: 10s
       group_interval: 5m
       repeat_interval: 4h
+      routes:
+        - matchers:
+            - severity="critical"
+          receiver: mailpit
+          continue: false
+          repeat_interval: 1h
 
     receivers:
       - name: mailpit
