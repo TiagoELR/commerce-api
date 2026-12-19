@@ -13,6 +13,7 @@ from app.repositories.coupons import CouponRepository
 from app.repositories.idempotency import IdempotencyRepository, StockMovementRepository
 from app.repositories.orders import OrderRepository, PaymentEventRepository
 from app.repositories.outbox import OutboxRepository
+from app.repositories.refunds import RefundRepository
 from app.repositories.tokens import (
     EmailVerificationTokenRepository,
     PasswordResetTokenRepository,
@@ -36,6 +37,7 @@ class UnitOfWork:
         self.carts = CartRepository(session)
         self.orders = OrderRepository(session)
         self.payment_events = PaymentEventRepository(session)
+        self.refunds = RefundRepository(session)
         self.coupons = CouponRepository(session)
         self.idempotency = IdempotencyRepository(session)
         self.stock_movements = StockMovementRepository(session)

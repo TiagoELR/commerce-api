@@ -272,7 +272,9 @@ terminaram em `retry` ou `failed` nos últimos 10 min.
    (`GET /api/v1/payments/providers`) e se os webhooks chegam ao ingress
    (logs de acesso/`commerce_payment_webhooks_total`).
 2. Cheque `PAYMENT_WEBHOOK_SECRET` e, se `CommerceApiWebhookFailures` estiver
-   ativo, trate-o primeiro.
+   ativo, trate-o primeiro. Para reembolsos, acompanhe
+   `commerce_payment_refunds_total{result=~"timeout|error|failed|pending"}`
+   e eventos `payment.refunded`/`order.refunded` no outbox.
 3. Inspecione pedidos recentes e `payment_events`:
    `SELECT status, count(*) FROM orders GROUP BY status;`
    e eventos `ignored`/`orphan` nos logs (`webhook_order_not_found`).

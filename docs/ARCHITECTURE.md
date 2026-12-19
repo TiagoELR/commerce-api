@@ -94,6 +94,13 @@ O pagamento é confirmado por webhook:
   (Pix, refund) via `GET /api/v1/payments/providers`;
 - unicidade `(provider, event_id)` garante idempotência mesmo com reentrega;
 - evento `SUCCEEDED` → `paid`; `FAILED` → `cancelled` + reposição de estoque;
+- `REFUNDED` (webhook do gateway ou confirmação de reembolso `pending`)
+  acumula `refunded_amount` de forma idempotente e leva o pedido a `refunded`
+  ao atingir o total, sem tocar estoque;
+- reembolsos administrativos (`POST /api/v1/admin/orders/{id}/refund`) chamam
+  o provider com timeout/idempotência, criam `refunds`, auditam
+  `order.refunded` e enfileiram `payment.refunded` e, no total,
+  `order.refunded`;
 - cancelamento por cliente/admin também repõe estoque com trilha de auditoria.
 
 ## Modelo de dados (resumo)
@@ -103,7 +110,9 @@ O pagamento é confirmado por webhook:
   `refresh_tokens`, `email_verification_tokens`, `password_reset_tokens`
 - `categories`, `products`, `stock_movements`
 - `carts`, `cart_items` (um carrinho ativo por usuário via índice parcial)
-- `orders`, `order_items`, `payment_events`
+- `orders` (inclui `refunded_amount`/`refunded_at`), `order_items`,
+  `payment_events`, `refunds` (valor, moeda, status, motivo, referência do
+  provedor e ator, com unicidade `(provider, reference)`)
 - `coupons`, `coupon_redemptions`
 - `idempotency_keys`
 - `outbox_messages` (fila transacional de efeitos assíncronos)

@@ -51,6 +51,10 @@ class PaymentEventData:
     reference: str
     raw: dict[str, Any]
     raw_type: str = ""
+    # Optional amount for refund events (in major currency units).
+    amount: Decimal | None = None
+    # Provider-side refund identifier, used to reconcile with local Refund rows.
+    refund_reference: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,6 +75,7 @@ class ProviderConfig:
     webhook_secret: str
     environment: str
     options: Mapping[str, str] = field(default_factory=dict)
+    timeout_seconds: float = 10.0
 
 
 class PaymentProvider(ABC):
@@ -95,5 +100,13 @@ class PaymentProvider(ABC):
         ``InvalidSignatureError`` and malformed bodies with an ``AppError``.
         """
 
-    async def refund(self, *, reference: str, amount: Decimal, currency: str) -> RefundResult:
+    async def refund(
+        self,
+        *,
+        reference: str,
+        amount: Decimal,
+        currency: str,
+        reason: str | None = None,
+        idempotency_key: str | None = None,
+    ) -> RefundResult:
         raise UnsupportedPaymentOperation("refunds")

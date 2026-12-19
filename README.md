@@ -4,7 +4,8 @@ API REST de e-commerce em **FastAPI**, assíncrona, preparada para produção em
 Kubernetes. Autenticação completa (Argon2id, JWT access com rotação de chaves +
 refresh com rotação e detecção de reuso, MFA TOTP, captcha opcional), API keys
 B2B com escopos e rotação, catálogo, estoque, carrinho, cupons, pedidos,
-pagamentos plugáveis e webhooks idempotentes.
+pagamentos plugáveis (fake + Stripe HTTP), reembolsos totais/parciais e
+webhooks idempotentes.
 
 ## Stack
 
@@ -33,7 +34,7 @@ app/
   repositories/ acesso a dados (Repository pattern)
   services/     regras de negócio e transações
   schemas/      contratos Pydantic
-  payments/     interface de provedor + implementação fake assinada
+  payments/     contrato agnóstico + fake assinado + adapter Stripe HTTP
   cli.py        bootstrap de administradores e rotina de limpeza
   worker.py     consumidor do outbox (e-mail com retry/backoff)
 migrations/     migrações Alembic
@@ -106,7 +107,7 @@ make test        # ou: uv run pytest -q
 make cov         # cobertura com gate de 70%
 ```
 
-Cobertura atual (203 testes, ~97% de cobertura de branches): fluxo de
+Cobertura atual (237 testes, ~97% de cobertura de branches): fluxo de
 cadastro/verificação/reenvio/login, rotação e reuso de refresh, rotação de
 chaves JWT (`kid`), logout com denylist, reset de senha, perfil, MFA
 TOTP/setup/login/disable e exigência para admin, captcha, API keys B2B (hash
@@ -123,7 +124,10 @@ segurança/HSTS e docs ocultos em produção, headers automáticos de depreciaç
 (console, SMTP com starttls/login e links), circuit breaker/timeout SMTP,
 bootstrap de observabilidade (OTLP, Sentry, tracing e shutdown), feature flags,
 snapshot OpenAPI, CLI administrativa, worker do outbox, dead-letter retry e
-payloads inválidos no outbox.
+payloads inválidos no outbox, reembolsos totais/parciais com auditoria/eventos/
+métricas e reconciliação por webhook, e adapter Stripe (contrato HTTP,
+assinatura `Stripe-Signature`, normalização de eventos, opções do registry e
+fluxo e2e checkout → webhook → reembolso).
 
 ## Testes de carga
 
@@ -173,6 +177,8 @@ locais e troubleshooting em [docs/LOAD_TESTING.md](docs/LOAD_TESTING.md).
 | GET | `/api/v1/payments/providers` | Provedores e capacidades (Pix/refund) |
 | POST | `/api/v1/webhooks/payments/{provider}` | Webhook assinado |
 | GET | `/api/v1/admin/orders` | Listagem administrativa |
+| POST | `/api/v1/admin/orders/{id}/refund` | Reembolso total/parcial (chama o provedor) |
+| GET | `/api/v1/admin/orders/{id}/refunds` | Lista reembolsos do pedido |
 | GET | `/api/v1/admin/audit-logs` | Trilha de auditoria administrativa |
 | GET | `/api/v1/admin/outbox/dead-letters` | Lista mensagens em dead-letter |
 | POST | `/api/v1/admin/outbox/dead-letters/{id}/retry` | Reprocessa dead-letter |
@@ -214,8 +220,8 @@ em [`docs/API_GOVERNANCE.md`](docs/API_GOVERNANCE.md#api-keys-b2b).
 
 Cadastre endpoints (JWT-only) em `/api/v1/users/me/webhook-endpoints` com URL
 HTTP/HTTPS, lista de eventos e segredo HMAC exibido apenas na criação/rotação.
-Eventos de pedido/pagamento (`order.created|paid|cancelled|shipped|delivered`,
-`payment.succeeded|failed`) são gravados no outbox na **mesma transação** da
+Eventos de pedido/pagamento (`order.created|paid|cancelled|shipped|delivered|refunded`,
+`payment.succeeded|failed|refunded`) são gravados no outbox na **mesma transação** da
 mudança de estado e entregues pelo worker com assinatura:
 
 ```text
@@ -235,6 +241,34 @@ obrigatório em produção. O segredo nunca aparece em listagens, logs ou
 auditoria; exclusão de conta remove os endpoints. Detalhes em
 [`docs/API_GOVERNANCE.md`](docs/API_GOVERNANCE.md#webhooks-de-saída).
 
+### Pagamentos e reembolsos
+
+Configure o provedor em `PAYMENT_PROVIDER` (`fake` ou `stripe`). Para o Stripe,
+defina `PAYMENT_WEBHOOK_SECRET` com o signing secret e
+`PAYMENT_PROVIDER_OPTIONS` (JSON no Secret) com `api_key` e, opcionalmente,
+`api_base` e `webhook_tolerance_seconds`. O backend expõe as capacidades em
+`GET /api/v1/payments/providers` e aceita webhooks assinados em
+`POST /api/v1/webhooks/payments/{provider}`.
+
+Pedidos pagos/enviados/entregues podem ser reembolsados pelo admin (total ou
+parcial):
+
+```bash
+curl -X POST http://localhost:8000/api/v1/admin/orders/<order_id>/refund \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"amount":"30.00","reason":"item danificado"}'
+```
+
+O corpo é opcional (sem `amount` reembolsa o saldo restante). Pedido `paid`
+continua `paid` com `refunded_amount` acumulado até que o total seja
+reembolsado, quando vira `refunded` (terminal); `PATCH .../status` para
+`refunded` é bloqueado com `409 REFUND_ENDPOINT_REQUIRED`. Eventos
+`payment.refunded` e `order.refunded` são entregues no outbox e a métrica
+`commerce_payment_refunds_total{provider,result}` acompanha as tentativas.
+Detalhes do contrato, adapter Stripe e reconciliação de webhooks em
+[`docs/PAYMENTS.md`](docs/PAYMENTS.md).
+
 ## Decisões relevantes
 
 - **Repository + Unit of Work**: rotas não conhecem SQL; serviços controlam a
@@ -247,8 +281,10 @@ auditoria; exclusão de conta remove os endpoints. Detalhes em
   pedidos duplicados; webhooks têm unicidade por `(provider, event_id)`.
 - **Pagamentos plugáveis**: contrato tipado com eventos canônicos, capacidades
   e registro por plugin (`app/payments/registry.py`). O provider `fake` assina
-  webhooks com HMAC-SHA256 e serve de referência; um gateway real entra sem
-  alterar o serviço de pedidos.
+  webhooks com HMAC-SHA256 e serve de referência; o adapter `stripe` usa a API
+  HTTP diretamente (`httpx`, sem SDK) para PaymentIntents, Refunds e validação
+  `Stripe-Signature`. Reembolsos totais/parciais passam pelo endpoint admin,
+  são idempotentes, auditados e geram eventos/payloads consistentes.
 - **Rate limit e falha controlada**: throttle geral/webhooks e denylist falham
   abertos; login/cadastro/recuperação/MFA/checkout/API keys falham fechados
   (`503 RATE_LIMIT_UNAVAILABLE`) se o Redis cair. Checkout é limitado por

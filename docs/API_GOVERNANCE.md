@@ -164,10 +164,13 @@ async def old_endpoint() -> OldSchema: ...
   (`400 INVALID_WEBHOOK_URL`) para mitigar SSRF; `WEBHOOK_ALLOW_PRIVATE_NETWORKS=true`
   existe apenas para testes/locais. O worker não segue redirects.
 - **Eventos**: `order.created`, `order.paid`, `order.cancelled`,
-  `order.shipped`, `order.delivered`, `payment.succeeded` e `payment.failed`.
-  Cada evento é enfileirado no outbox (`webhook.delivery`) na mesma transação da
-  mudança de pedido/pagamento, apenas para endpoints ativos inscritos no evento;
-  rollback do domínio não deixa evento órfão.
+  `order.shipped`, `order.delivered`, `order.refunded`, `payment.succeeded`,
+  `payment.failed` e `payment.refunded`. Cada evento é enfileirado no outbox
+  (`webhook.delivery`) na mesma transação da mudança de pedido/pagamento, apenas
+  para endpoints ativos inscritos no evento; rollback do domínio não deixa
+  evento órfão. Eventos de reembolso carregam `refunded_amount`/`refunded_at`
+  no snapshot do pedido e um objeto `refund` com id, provedor, referência,
+  valor, moeda, status e motivo.
 - **Envelope e assinatura**: `POST` JSON `{id, event, created_at, api_version,
   data}` com headers `X-Webhook-Id`, `X-Webhook-Event`,
   `X-Webhook-Timestamp` (unix) e `X-Webhook-Signature:
@@ -183,6 +186,24 @@ async def old_endpoint() -> OldSchema: ...
   auditoria `outbox.requeued`). Endpoint desativado/removido após o enqueue
   faz a entrega ser ignorada sem erro. Recursos de gestão continuam exclusivos
   de JWT; `X-API-Key` não acessa webhooks.
+
+## Reembolsos administrativos
+
+- `POST /api/v1/admin/orders/{order_id}/refund` (admin, JWT-only, `201`) aceita
+  corpo opcional `{amount, reason}` (`amount` em string decimal; ausente
+  reembolsa o saldo restante) e chama o provedor do pedido. Retorna `RefundRead`
+  com `id`, `order_id`, `provider`, `reference`, `amount`, `currency`, `status`
+  (`pending|succeeded|failed`), `reason`, `created_by_id` e `created_at`.
+- `GET /api/v1/admin/orders/{order_id}/refunds` lista os reembolsos do pedido.
+- `orders` expõem `refunded_amount` e `refunded_at`; o status `refunded` é
+  terminal. `PATCH /api/v1/admin/orders/{id}/status` com `status=refunded`
+  retorna `409 REFUND_ENDPOINT_REQUIRED` para forçar o uso do endpoint de
+  reembolso (que valida capacidades e chama o gateway).
+- Erros: `404 ORDER_NOT_FOUND`, `409 ORDER_NOT_REFUNDABLE`,
+  `409 REFUND_AMOUNT_EXCEEDS_REMAINING`, `501 UNSUPPORTED_PAYMENT_OPERATION`,
+  `502 PAYMENT_PROVIDER_ERROR` e `503 PAYMENT_PROVIDER_NOT_CONFIGURED`.
+- Mudanças aditivas em `v1`: novos campos em `OrderRead`, novo status de enum
+  `refunded`, novos eventos de webhook e novos endpoints admin.
 
 ## Evolução planejada
 

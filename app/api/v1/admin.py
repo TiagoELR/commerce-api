@@ -28,6 +28,8 @@ from app.schemas.order import (
     CouponUpdate,
     OrderRead,
     OrderStatusUpdate,
+    RefundCreate,
+    RefundRead,
 )
 from app.services import audit as audit_service
 from app.services import catalog as catalog_service
@@ -288,6 +290,50 @@ async def update_order_status(
     )
     await uow.commit()
     return OrderRead.model_validate(order)
+
+
+@router.post("/orders/{order_id}/refund", response_model=RefundRead, status_code=201)
+async def refund_order(
+    order_id: uuid.UUID,
+    admin: CurrentAdmin,
+    uow: Uow,
+    request: Request,
+    payload: RefundCreate | None = None,
+) -> RefundRead:
+    refund = await order_service.refund_order(
+        uow, order_id, payload or RefundCreate(), actor_id=admin.id
+    )
+    audit_service.record(
+        uow,
+        actor_id=admin.id,
+        action="order.refunded",
+        resource_type="order",
+        resource_id=order_id,
+        ip_address=_client_ip(request),
+        details={
+            "refund_id": str(refund.id),
+            "provider": refund.provider,
+            "reference": refund.reference,
+            "amount": f"{refund.amount:.2f}",
+            "status": refund.status.value,
+            "reason": refund.reason,
+        },
+    )
+    await uow.commit()
+    return RefundRead.model_validate(refund)
+
+
+@router.get("/orders/{order_id}/refunds", response_model=list[RefundRead])
+async def list_order_refunds(
+    order_id: uuid.UUID,
+    admin: CurrentAdmin,
+    uow: Uow,
+) -> list[RefundRead]:
+    order = await uow.orders.get(order_id)
+    if order is None:
+        raise NotFoundError("ORDER_NOT_FOUND", "Order not found")
+    rows = await uow.refunds.list_for_order(order_id)
+    return [RefundRead.model_validate(row) for row in rows]
 
 
 @router.get("/audit-logs", response_model=Page[AuditLogRead])

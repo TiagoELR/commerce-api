@@ -13,24 +13,47 @@ from typing import Any
 import structlog
 
 from app.core.config import get_settings
-from app.core.errors import AppError, ConflictError, NotFoundError, PaymentProviderError
-from app.core.metrics import ORDER_VALUE, ORDERS_CREATED, ORDERS_PAID, PAYMENT_WEBHOOKS
+from app.core.errors import (
+    AppError,
+    ConflictError,
+    NotFoundError,
+    PaymentProviderError,
+    UnsupportedPaymentOperation,
+)
+from app.core.metrics import (
+    ORDER_VALUE,
+    ORDERS_CREATED,
+    ORDERS_PAID,
+    PAYMENT_REFUNDS,
+    PAYMENT_WEBHOOKS,
+)
 from app.core.observability import annotate_current_span
 from app.db.uow import UnitOfWork
 from app.models.coupon import CouponRedemption
-from app.models.enums import CartStatus, OrderStatus, WebhookEventType
+from app.models.enums import CartStatus, OrderStatus, RefundStatus, WebhookEventType
 from app.models.idempotency import StockMovement
 from app.models.order import Order, OrderItem
+from app.models.refund import Refund
 from app.models.user import User
-from app.payments.base import PaymentEventType, PaymentIntent, PaymentProvider
+from app.payments.base import (
+    PaymentEventData,
+    PaymentEventType,
+    PaymentIntent,
+    PaymentProvider,
+    RefundResult,
+)
 from app.payments.registry import get_payment_provider
-from app.schemas.order import OrderCreate
+from app.schemas.order import OrderCreate, RefundCreate
 from app.services import webhooks as webhook_service
 from app.services.coupons import validate_coupon
 
 logger = structlog.get_logger(__name__)
 
 ZERO = Decimal("0.00")
+CENT = Decimal("0.01")
+REFUNDABLE_STATUSES = frozenset({OrderStatus.PAID, OrderStatus.SHIPPED, OrderStatus.DELIVERED})
+_REFUND_SUCCESS_STATUSES = frozenset({"succeeded", "refunded", "approved", "paid"})
+_REFUND_FAILED_STATUSES = frozenset({"failed", "canceled", "cancelled"})
 
 _TRANSITIONS: dict[OrderStatus, set[OrderStatus]] = {
     OrderStatus.PENDING_PAYMENT: {OrderStatus.PAID, OrderStatus.CANCELLED},
@@ -38,6 +61,7 @@ _TRANSITIONS: dict[OrderStatus, set[OrderStatus]] = {
     OrderStatus.SHIPPED: {OrderStatus.DELIVERED},
     OrderStatus.DELIVERED: set(),
     OrderStatus.CANCELLED: set(),
+    OrderStatus.REFUNDED: set(),
 }
 
 
@@ -82,7 +106,39 @@ def _order_event_payload(order: Order) -> dict[str, Any]:
         "created_at": _iso(order.created_at),
         "paid_at": _iso(order.paid_at),
         "cancelled_at": _iso(order.cancelled_at),
+        "refunded_amount": _money(order.refunded_amount),
+        "refunded_at": _iso(order.refunded_at),
     }
+
+
+def _refund_event_payload(order: Order, refund: Refund) -> dict[str, Any]:
+    """Order snapshot plus the specific refund that triggered the event."""
+    return {
+        **_order_event_payload(order),
+        "refund": {
+            "id": str(refund.id),
+            "provider": refund.provider,
+            "reference": refund.reference,
+            "amount": _money(refund.amount),
+            "currency": refund.currency,
+            "status": refund.status.value,
+            "reason": refund.reason,
+        },
+    }
+
+
+def _apply_refund_amount(order: Order, amount: Decimal, now: datetime) -> bool:
+    """Accumulate a successful refund and mark the order fully refunded.
+
+    Returns True when the order transitioned to ``REFUNDED``.
+    """
+    order.refunded_amount = (order.refunded_amount + amount).quantize(CENT)
+    if order.refunded_amount >= order.total:
+        order.refunded_amount = order.total.quantize(CENT)
+        order.status = OrderStatus.REFUNDED
+        order.refunded_at = now
+        return True
+    return False
 
 
 async def _create_payment(
@@ -122,6 +178,59 @@ async def _create_payment(
             order_number=order_number,
         )
         raise PaymentProviderError() from exc
+
+
+async def _refund_payment(
+    provider: PaymentProvider,
+    *,
+    reference: str,
+    amount: Decimal,
+    currency: str,
+    reason: str | None,
+    idempotency_key: str,
+) -> RefundResult:
+    """Call the provider refund with timeout and a safe error boundary."""
+    timeout = get_settings().payment_provider_timeout_seconds
+    try:
+        return await asyncio.wait_for(
+            provider.refund(
+                reference=reference,
+                amount=amount,
+                currency=currency,
+                reason=reason,
+                idempotency_key=idempotency_key,
+            ),
+            timeout=timeout,
+        )
+    except TimeoutError as exc:
+        PAYMENT_REFUNDS.labels(provider=provider.name, result="timeout").inc()
+        logger.warning(
+            "payment_refund_timeout",
+            provider=provider.name,
+            reference=reference,
+            timeout_seconds=timeout,
+        )
+        raise PaymentProviderError("Payment provider timed out") from exc
+    except AppError as exc:
+        PAYMENT_REFUNDS.labels(provider=provider.name, result=exc.code.lower()).inc()
+        raise
+    except Exception as exc:
+        PAYMENT_REFUNDS.labels(provider=provider.name, result="error").inc()
+        logger.exception(
+            "payment_refund_failed",
+            provider=provider.name,
+            reference=reference,
+        )
+        raise PaymentProviderError() from exc
+
+
+def _normalize_refund_status(status: str) -> RefundStatus:
+    normalized = status.strip().lower()
+    if normalized in _REFUND_FAILED_STATUSES:
+        return RefundStatus.FAILED
+    if normalized in _REFUND_SUCCESS_STATUSES:
+        return RefundStatus.SUCCEEDED
+    return RefundStatus.PENDING
 
 
 async def _restore_stock(uow: UnitOfWork, order: Order, reason: str) -> None:
@@ -277,6 +386,182 @@ async def cancel_order(uow: UnitOfWork, user: User, order_id: uuid.UUID) -> Orde
     return order
 
 
+async def refund_order(
+    uow: UnitOfWork,
+    order_id: uuid.UUID,
+    data: RefundCreate,
+    *,
+    actor_id: uuid.UUID | None = None,
+) -> Refund:
+    """Refund all or part of a paid order through its payment provider."""
+    order = await uow.orders.get_for_update(order_id)
+    if order is None:
+        raise NotFoundError("ORDER_NOT_FOUND", "Order not found")
+    if order.status not in REFUNDABLE_STATUSES or order.payment_reference is None:
+        raise ConflictError(
+            "ORDER_NOT_REFUNDABLE",
+            "Only paid, shipped or delivered orders can be refunded",
+        )
+    remaining = (order.total - order.refunded_amount).quantize(CENT)
+    if remaining <= ZERO:
+        raise ConflictError("ORDER_NOT_REFUNDABLE", "Order is already fully refunded")
+    amount = (data.amount if data.amount is not None else remaining).quantize(CENT)
+    if amount <= ZERO:
+        raise ConflictError("INVALID_REFUND_AMOUNT", "Refund amount must be positive")
+    if amount > remaining:
+        raise ConflictError(
+            "REFUND_AMOUNT_EXCEEDS_REMAINING",
+            f"Maximum refundable amount is {_money(remaining)}",
+        )
+    provider = get_payment_provider(order.payment_provider)
+    if not provider.capabilities.supports_refund:
+        raise UnsupportedPaymentOperation("refunds")
+    if amount != remaining and not provider.capabilities.supports_partial_refund:
+        raise UnsupportedPaymentOperation("partial refunds")
+
+    refund_id = uuid.uuid4()
+    result = await _refund_payment(
+        provider,
+        reference=order.payment_reference,
+        amount=amount,
+        currency=order.currency,
+        reason=data.reason,
+        idempotency_key=str(refund_id),
+    )
+    status = _normalize_refund_status(result.status)
+    if status is RefundStatus.FAILED:
+        PAYMENT_REFUNDS.labels(provider=provider.name, result="failed").inc()
+        raise PaymentProviderError("Payment provider rejected the refund")
+    if not result.reference.strip():
+        PAYMENT_REFUNDS.labels(provider=provider.name, result="error").inc()
+        raise PaymentProviderError("Payment provider returned an incomplete refund")
+
+    refund = Refund(
+        id=refund_id,
+        order_id=order.id,
+        provider=provider.name,
+        reference=result.reference,
+        amount=amount,
+        currency=order.currency,
+        status=status,
+        reason=data.reason,
+        created_by_id=actor_id,
+    )
+    uow.refunds.add(refund)
+    annotate_current_span(
+        **{
+            "order.id": str(order.id),
+            "order.number": order.number,
+            "payment.provider": provider.name,
+            "refund.id": str(refund.id),
+            "refund.amount": float(amount),
+        }
+    )
+    if status is RefundStatus.PENDING:
+        PAYMENT_REFUNDS.labels(provider=provider.name, result="pending").inc()
+        logger.info(
+            "order_refund_pending",
+            order_id=str(order.id),
+            refund_id=str(refund.id),
+            provider=provider.name,
+            amount=str(amount),
+        )
+        await uow.commit()
+        return refund
+
+    fully = _apply_refund_amount(order, amount, datetime.now(UTC))
+    PAYMENT_REFUNDS.labels(provider=provider.name, result="succeeded").inc()
+    payload = _refund_event_payload(order, refund)
+    await webhook_service.emit_event(
+        uow,
+        user_id=order.user_id,
+        event=WebhookEventType.PAYMENT_REFUNDED,
+        data=payload,
+    )
+    if fully:
+        await webhook_service.emit_event(
+            uow,
+            user_id=order.user_id,
+            event=WebhookEventType.ORDER_REFUNDED,
+            data=payload,
+        )
+    logger.info(
+        "order_refunded",
+        order_id=str(order.id),
+        refund_id=str(refund.id),
+        provider=provider.name,
+        amount=str(amount),
+        fully_refunded=fully,
+    )
+    await uow.commit()
+    return refund
+
+
+async def _handle_refund_webhook(
+    uow: UnitOfWork,
+    order: Order,
+    provider_name: str,
+    event: PaymentEventData,
+) -> tuple[str, Refund | None]:
+    """Apply a REFUNDED webhook idempotently, reconciling pending refunds."""
+    remaining = (order.total - order.refunded_amount).quantize(CENT)
+    if remaining <= ZERO:
+        return "ignored", None
+    existing: Refund | None = None
+    if event.refund_reference:
+        existing = await uow.refunds.get_by_provider_reference(
+            provider_name, event.refund_reference
+        )
+    if existing is not None and existing.status is RefundStatus.SUCCEEDED:
+        logger.info(
+            "payment_refund_already_applied",
+            order_id=str(order.id),
+            refund_reference=event.refund_reference,
+        )
+        return "ignored", None
+    if existing is not None:
+        amount = existing.amount.quantize(CENT)
+    elif event.amount is not None:
+        amount = event.amount.quantize(CENT)
+    else:
+        amount = remaining
+    if amount <= ZERO or amount > remaining:
+        logger.warning(
+            "payment_refund_amount_invalid",
+            order_id=str(order.id),
+            provider=provider_name,
+            amount=str(amount),
+            remaining=str(remaining),
+        )
+        return "ignored", None
+
+    if existing is not None:
+        refund = existing
+        refund.status = RefundStatus.SUCCEEDED
+    else:
+        refund = Refund(
+            id=uuid.uuid4(),
+            order_id=order.id,
+            provider=provider_name,
+            reference=event.refund_reference or f"webhook_{uuid.uuid4().hex}",
+            amount=amount,
+            currency=order.currency,
+            status=RefundStatus.SUCCEEDED,
+            reason="payment_webhook",
+        )
+        uow.refunds.add(refund)
+    fully = _apply_refund_amount(order, amount, datetime.now(UTC))
+    logger.info(
+        "payment_refund_webhook_applied",
+        order_id=str(order.id),
+        refund_id=str(refund.id),
+        provider=provider_name,
+        amount=str(amount),
+        fully_refunded=fully,
+    )
+    return ("refunded" if fully else "partially_refunded"), refund
+
+
 async def handle_payment_webhook(
     uow: UnitOfWork,
     provider_name: str,
@@ -316,6 +601,7 @@ async def handle_payment_webhook(
         }
     )
 
+    refund: Refund | None = None
     if event.type is PaymentEventType.SUCCEEDED and order.status is OrderStatus.PENDING_PAYMENT:
         order.status = OrderStatus.PAID
         order.paid_at = datetime.now(UTC)
@@ -326,6 +612,8 @@ async def handle_payment_webhook(
         order.cancelled_at = datetime.now(UTC)
         await _restore_stock(uow, order, "payment_failed")
         outcome = "failed"
+    elif event.type is PaymentEventType.REFUNDED and order.status in REFUNDABLE_STATUSES:
+        outcome, refund = await _handle_refund_webhook(uow, order, provider.name, event)
     else:
         outcome = "ignored"
         logger.info(
@@ -363,6 +651,21 @@ async def handle_payment_webhook(
             event=WebhookEventType.PAYMENT_FAILED,
             data=data,
         )
+    elif outcome in {"refunded", "partially_refunded"} and refund is not None:
+        data = _refund_event_payload(order, refund)
+        await webhook_service.emit_event(
+            uow,
+            user_id=order.user_id,
+            event=WebhookEventType.PAYMENT_REFUNDED,
+            data=data,
+        )
+        if outcome == "refunded":
+            await webhook_service.emit_event(
+                uow,
+                user_id=order.user_id,
+                event=WebhookEventType.ORDER_REFUNDED,
+                data=data,
+            )
     await uow.commit()
     PAYMENT_WEBHOOKS.labels(provider=provider.name, result=outcome).inc()
     return True
@@ -372,6 +675,11 @@ async def update_order_status(uow: UnitOfWork, order_id: uuid.UUID, target: Orde
     order = await uow.orders.get_for_update(order_id)
     if order is None:
         raise NotFoundError("ORDER_NOT_FOUND", "Order not found")
+    if target is OrderStatus.REFUNDED:
+        raise ConflictError(
+            "REFUND_ENDPOINT_REQUIRED",
+            "Use the refund endpoint to refund an order",
+        )
     if target is order.status:
         return order
     if target not in _TRANSITIONS[order.status]:

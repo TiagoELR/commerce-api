@@ -37,7 +37,8 @@ SENTRY_TRACES_SAMPLE_RATE=0.0
 - Spans recebem atributos de domínio via `annotate_current_span`
   (`app/core/observability.py`): `enduser.id`/`enduser.role` em requisições
   autenticadas, `order.id`/`order.number`/`order.total`/`order.currency` e
-  `payment.provider` no checkout, e `order.*`/`payment.event_type` nos webhooks.
+  `payment.provider` no checkout, `refund.id`/`refund.amount` no reembolso, e
+  `order.*`/`payment.event_type` nos webhooks.
   Assim é possível filtrar traces por usuário/pedido sem criar traces extras.
 
 ## Métricas
@@ -54,6 +55,7 @@ Além das métricas HTTP padrão do `prometheus-fastapi-instrumentator`
 | `commerce_order_value` | Histogram | `currency` |
 | `commerce_checkout_attempts_total` | Counter | `result` = `success` ou código de erro em minúsculas |
 | `commerce_payment_webhooks_total` | Counter | `provider`, `result` |
+| `commerce_payment_refunds_total` | Counter | `provider`, `result` (`succeeded`, `pending`, `failed`, `timeout`, `error` ou `code` de `AppError`) |
 | `commerce_auth_requests_total` | Counter | `action` (`register`, `login`, `refresh`), `result` |
 | `commerce_outbox_messages_total` | Counter | `topic`, `result` (`sent`, `retry`, `failed`) |
 | `commerce_outbox_backlog` | Gauge | `status` (`pending`, `processing`, `failed`) |

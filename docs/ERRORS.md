@@ -131,10 +131,22 @@ quando não há Bearer.
 | HTTP | `code` | Quando |
 |---|---|---|
 | 400 | `PAYMENT_PROVIDER_ERROR` (payload inválido) | Payload de webhook malformado |
-| 400 | `UNSUPPORTED_PAYMENT_OPERATION` | Operação não suportada pelo provedor (ex.: refund sem capacidade) |
+| 501 | `UNSUPPORTED_PAYMENT_OPERATION` | Operação não suportada pelo provedor (ex.: refund/parcial sem capacidade) |
 | 401 | `INVALID_SIGNATURE` | HMAC inválido |
 | 404 | `PROVIDER_NOT_FOUND` / provedor desconhecido | Webhook para provider não registrado |
-| 502 | `PAYMENT_PROVIDER_ERROR` | Timeout/falha inesperada ao chamar o provedor no checkout |
+| 409 | `ORDER_NOT_REFUNDABLE` | Pedido ainda não pago, já totalmente reembolsado ou em estado inelegível |
+| 409 | `REFUND_AMOUNT_EXCEEDS_REMAINING` | Valor solicitado maior que `total - refunded_amount` |
+| 409 | `REFUND_ENDPOINT_REQUIRED` | `PATCH /admin/orders/{id}/status` tentou definir `refunded` diretamente |
+| 409 | `INVALID_REFUND_AMOUNT` | Valor de reembolso calculado não é positivo (defesa adicional) |
+| 503 | `PAYMENT_PROVIDER_NOT_CONFIGURED` | Provider selecionado sem opções obrigatórias (ex.: `api_key` do Stripe) ou tolerância inválida |
+| 502 | `PAYMENT_PROVIDER_ERROR` | Timeout/falha inesperada ao chamar o provedor no checkout ou no reembolso |
+
+Webhooks de reembolso (`payment.refunded` no contrato canônico; eventos
+nativos do gateway como `refund.created`/`refund.updated`/`charge.refunded` são
+normalizados pelo adapter) podem ser ignorados sem erro quando o valor exceder
+o saldo ou duplicar um reembolso já aplicado (`200` com `detail: "ignored"`),
+mantendo `refunded_amount` consistente. O endpoint de refund envia
+`Idempotency-Key` ao gateway e registra `order.refunded` em `audit_logs`.
 
 ## Tratamento pelo cliente
 

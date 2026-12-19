@@ -6,6 +6,33 @@ exigem `/api/v2`).
 
 ## [Unreleased]
 
+### Pagamentos e reembolsos
+
+- Adapter **Stripe** via HTTP (`app/payments/stripe.py`, somente `httpx`, sem
+  SDK proprietário), registrado como plugin `stripe`: PaymentIntents,
+  Refunds com `Idempotency-Key`, validação `Stripe-Signature` (HMAC-SHA256,
+  múltiplos `v1`, janela anti-replay configurável), mapeamento de
+  `payment_intent.*`, `refund.created`/`refund.updated` e `charge.refunded`, e
+  capacidades `supports_refund`/`supports_partial_refund`/`supports_pix`.
+  Configuração por `PAYMENT_PROVIDER_OPTIONS` (JSON em Secret) com
+  `api_key`, `api_base` e `webhook_tolerance_seconds`; ausência/invalidez
+  retorna `503 PAYMENT_PROVIDER_NOT_CONFIGURED`.
+- Fluxo completo de **reembolsos totais e parciais**: endpoints admin
+  `POST /api/v1/admin/orders/{id}/refund` (corpo opcional `{amount, reason}`) e
+  `GET /api/v1/admin/orders/{id}/refunds`, modelo `refunds` (`pending`,
+  `succeeded`, `failed`), campos `orders.refunded_amount`/`refunded_at` e
+  status terminal `refunded`; `PATCH .../status` para `refunded` retorna
+  `409 REFUND_ENDPOINT_REQUIRED`. Inclui auditoria `order.refunded`, eventos
+  de saída `payment.refunded`/`order.refunded`, métrica
+  `commerce_payment_refunds_total{provider,result}`, timeout/rollback em falha
+  do gateway e reconciliação idempotente de webhook `REFUNDED` (inclusive
+  reembolso `pending` por `refund_reference`, duplicados e valores excedentes).
+  O provider `fake` gera referências únicas de reembolso.
+- Migração `ba305ec18fd8` (`refunds` + colunas de reembolso em `orders`),
+  testes `tests/test_refunds.py` e `tests/test_stripe_provider.py`, docs
+  (`PAYMENTS`, `API_GOVERNANCE`, `ERRORS`, `ARCHITECTURE`, `OBSERVABILITY`,
+  ADR 0007) e snapshot OpenAPI atualizados.
+
 ### Segurança
 
 - Rate limit abrangente: geral 300/60s por IP (fail-open), checkout 20/60s por
@@ -37,8 +64,8 @@ exigem `/api/v2`).
   JWT-only, segredo HMAC exibido só na criação/rotação, validação de URL com
   bloqueio de localhost/IPs privados por padrão (SSRF, `400
   INVALID_WEBHOOK_URL`), HTTPS obrigatório em produção, eventos
-  `order.created|paid|cancelled|shipped|delivered` e
-  `payment.succeeded|failed` enfileirados no outbox na transação de origem,
+  `order.created|paid|cancelled|shipped|delivered|refunded` e
+  `payment.succeeded|failed|refunded` enfileirados no outbox na transação de origem,
   entrega pelo worker com `X-Webhook-Id/Event/Timestamp/Signature`
   (HMAC-SHA256 sobre `<timestamp>.<corpo>`), timeout, retry/backoff,
   dead-letter e replay administrativo auditado. Inclui migração
@@ -88,11 +115,6 @@ exigem `/api/v2`).
   espera do Argo CD e revert automático em falha; `CODEOWNERS`.
 - Documentação: SLO, runbooks, governança de API, catálogo de erros, resposta a
   incidentes, gestão de mudanças, ADRs e entrega/rollback.
-
-### Adiado / fora de escopo
-
-- P0.1: adapter de gateway de pagamento real e fluxo de reembolso/`REFUNDED`
-  (o provider `fake` permanece como referência).
 
 ## [0.1.0]
 

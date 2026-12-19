@@ -122,7 +122,7 @@ async def test_fake_refund(fake_provider: FakePaymentProvider) -> None:
     result = await fake_provider.refund(
         reference="fake_ORD-1", amount=Decimal("5.00"), currency="BRL"
     )
-    assert result.reference == "refund_fake_ORD-1"
+    assert result.reference.startswith("refund_fake_ORD-1_")
     assert result.status == "refunded"
     assert result.amount == Decimal("5.00")
 

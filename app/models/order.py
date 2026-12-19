@@ -53,6 +53,10 @@ class Order(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     payment_reference: Mapped[str | None] = mapped_column(String(120), index=True)
     paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    refunded_amount: Mapped[Decimal] = mapped_column(
+        Numeric(12, 2), nullable=False, default=Decimal("0.00"), server_default="0.00"
+    )
+    refunded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     items: Mapped[list[OrderItem]] = relationship(
         back_populates="order",

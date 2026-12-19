@@ -99,9 +99,15 @@ UTC (`python -m app.cli cleanup`) para aplicar a retenção. Falhas transitória
 de lote são logadas e o loop continua no próximo poll; o shutdown isola erros
 de flush do OTel/Sentry, Redis e engine para não mascarar o encerramento.
 
-O checkout aplica `PAYMENT_PROVIDER_TIMEOUT_SECONDS` (padrão 10 s no ConfigMap)
-às chamadas ao provedor e retorna `502 PAYMENT_PROVIDER_ERROR` em timeout ou
-falha inesperada, com rollback de estoque/cupom/idempotência.
+O checkout e o reembolso aplicam `PAYMENT_PROVIDER_TIMEOUT_SECONDS` (padrão
+10 s no ConfigMap) às chamadas ao provedor e retornam `502
+PAYMENT_PROVIDER_ERROR` em timeout ou falha inesperada, com rollback de
+estoque/cupom/idempotência (checkout) ou de `refunds`/`refunded_amount`
+(reembolso). Para `PAYMENT_PROVIDER=stripe`, defina `PAYMENT_WEBHOOK_SECRET`
+(signing secret) e `PAYMENT_PROVIDER_OPTIONS` no Secret com
+`{"api_key":"sk_live_..."}` (opcionalmente `api_base` e
+`webhook_tolerance_seconds`) e aponte os eventos `payment_intent.*`,
+`refund.*` e `charge.refunded` para `/api/v1/webhooks/payments/stripe`.
 
 ## 5. Verificação pós-deploy
 

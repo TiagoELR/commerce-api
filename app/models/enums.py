@@ -34,6 +34,13 @@ class OrderStatus(str, enum.Enum):
     SHIPPED = "shipped"
     DELIVERED = "delivered"
     CANCELLED = "cancelled"
+    REFUNDED = "refunded"
+
+
+class RefundStatus(str, enum.Enum):
+    PENDING = "pending"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
 
 
 class CouponType(str, enum.Enum):
@@ -47,8 +54,10 @@ class WebhookEventType(str, enum.Enum):
     ORDER_CANCELLED = "order.cancelled"
     ORDER_SHIPPED = "order.shipped"
     ORDER_DELIVERED = "order.delivered"
+    ORDER_REFUNDED = "order.refunded"
     PAYMENT_SUCCEEDED = "payment.succeeded"
     PAYMENT_FAILED = "payment.failed"
+    PAYMENT_REFUNDED = "payment.refunded"
 
 
 def enum_column(enum_cls: type[enum.Enum], name: str, length: int = 24) -> SAEnum:

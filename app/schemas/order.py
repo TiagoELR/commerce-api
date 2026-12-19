@@ -9,7 +9,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field, model_validator
 
-from app.models.enums import CouponType, OrderStatus
+from app.models.enums import CouponType, OrderStatus, RefundStatus
 from app.schemas.common import Money, ORMModel
 
 
@@ -55,10 +55,30 @@ class OrderRead(ORMModel):
     created_at: datetime
     paid_at: datetime | None
     cancelled_at: datetime | None
+    refunded_amount: Money
+    refunded_at: datetime | None
 
 
 class OrderCreated(OrderRead):
     payment_client_secret: str | None = None
+
+
+class RefundCreate(BaseModel):
+    amount: Decimal | None = Field(default=None, gt=0, max_digits=12, decimal_places=2)
+    reason: str | None = Field(default=None, max_length=255)
+
+
+class RefundRead(ORMModel):
+    id: uuid.UUID
+    order_id: uuid.UUID
+    provider: str
+    reference: str
+    amount: Money
+    currency: str
+    status: RefundStatus
+    reason: str | None
+    created_by_id: uuid.UUID | None
+    created_at: datetime
 
 
 class OrderStatusUpdate(BaseModel):

@@ -9,6 +9,11 @@ from app.core.config import get_settings
 from app.core.errors import AppError
 from app.payments.base import PaymentCapabilities, PaymentProvider, ProviderConfig
 from app.payments.fake import FakePaymentProvider
+from app.payments.stripe import (
+    DEFAULT_API_BASE,
+    DEFAULT_WEBHOOK_TOLERANCE_SECONDS,
+    StripePaymentProvider,
+)
 
 ProviderFactory = Callable[[ProviderConfig], PaymentProvider]
 
@@ -43,6 +48,7 @@ def _config() -> ProviderConfig:
         webhook_secret=settings.payment_webhook_secret.get_secret_value(),
         environment=settings.environment,
         options=settings.payment_provider_options,
+        timeout_seconds=settings.payment_provider_timeout_seconds,
     )
 
 
@@ -73,10 +79,51 @@ def configured_provider_name() -> str:
     return get_settings().payment_provider.strip().lower()
 
 
+def _stripe_factory(config: ProviderConfig) -> PaymentProvider:
+    api_key = config.options.get("api_key", "").strip()
+    if not api_key:
+        raise AppError(
+            "PAYMENT_PROVIDER_NOT_CONFIGURED",
+            "Stripe provider requires api_key in PAYMENT_PROVIDER_OPTIONS",
+            status_code=503,
+        )
+    tolerance_raw = config.options.get(
+        "webhook_tolerance_seconds", str(DEFAULT_WEBHOOK_TOLERANCE_SECONDS)
+    )
+    try:
+        tolerance_seconds = int(tolerance_raw)
+    except ValueError as exc:
+        raise AppError(
+            "PAYMENT_PROVIDER_NOT_CONFIGURED",
+            "Stripe webhook_tolerance_seconds must be an integer",
+            status_code=503,
+        ) from exc
+    if tolerance_seconds < 1:
+        raise AppError(
+            "PAYMENT_PROVIDER_NOT_CONFIGURED",
+            "Stripe webhook_tolerance_seconds must be positive",
+            status_code=503,
+        )
+    return StripePaymentProvider(
+        api_key=api_key,
+        webhook_secret=config.webhook_secret,
+        api_base=config.options.get("api_base", DEFAULT_API_BASE),
+        tolerance_seconds=tolerance_seconds,
+        timeout_seconds=config.timeout_seconds,
+    )
+
+
 register_provider(
     ProviderSpec(
         name=FakePaymentProvider.name,
         factory=lambda config: FakePaymentProvider(config.webhook_secret),
         capabilities=FakePaymentProvider.capabilities,
+    )
+)
+register_provider(
+    ProviderSpec(
+        name=StripePaymentProvider.name,
+        factory=_stripe_factory,
+        capabilities=StripePaymentProvider.capabilities,
     )
 )

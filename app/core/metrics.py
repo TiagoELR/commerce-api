@@ -35,6 +35,11 @@ PAYMENT_WEBHOOKS = Counter(
     "Payment webhooks by provider and outcome",
     ["provider", "result"],
 )
+PAYMENT_REFUNDS = Counter(
+    "commerce_payment_refunds_total",
+    "Payment refund attempts by provider and outcome",
+    ["provider", "result"],
+)
 AUTH_REQUESTS = Counter(
     "commerce_auth_requests_total",
     "Authentication requests by action and outcome",

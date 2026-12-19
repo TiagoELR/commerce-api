@@ -11,7 +11,7 @@ import hmac
 import json
 import secrets
 from collections.abc import Mapping
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from app.core.errors import AppError, InvalidSignatureError
@@ -75,7 +75,33 @@ class FakePaymentProvider(PaymentProvider):
             body: dict[str, Any] = json.loads(payload)
             event_id = str(body["id"])
             raw_type = str(body["type"])
-            reference = str(body["data"]["reference"])
+            data = body["data"]
+            if not isinstance(data, dict):
+                raise TypeError("data must be an object")
+            reference = str(data["reference"])
+            raw_amount = data.get("amount")
+            amount: Decimal | None = None
+            if raw_amount is not None:
+                try:
+                    amount = Decimal(str(raw_amount))
+                except (InvalidOperation, ValueError) as exc:
+                    raise AppError(
+                        "INVALID_WEBHOOK_PAYLOAD",
+                        "Webhook amount is malformed",
+                        status_code=400,
+                    ) from exc
+                if amount <= 0:
+                    raise AppError(
+                        "INVALID_WEBHOOK_PAYLOAD",
+                        "Webhook amount must be positive",
+                        status_code=400,
+                    )
+            refund_reference_raw = data.get("refund_reference") or data.get("refund_id")
+            refund_reference = (
+                str(refund_reference_raw) if refund_reference_raw is not None else None
+            )
+        except AppError:
+            raise
         except (ValueError, KeyError, TypeError) as exc:
             raise AppError(
                 "INVALID_WEBHOOK_PAYLOAD",
@@ -88,11 +114,21 @@ class FakePaymentProvider(PaymentProvider):
             reference=reference,
             raw=body,
             raw_type=raw_type,
+            amount=amount,
+            refund_reference=refund_reference,
         )
 
-    async def refund(self, *, reference: str, amount: Decimal, currency: str) -> RefundResult:
+    async def refund(
+        self,
+        *,
+        reference: str,
+        amount: Decimal,
+        currency: str,
+        reason: str | None = None,
+        idempotency_key: str | None = None,
+    ) -> RefundResult:
         return RefundResult(
-            reference=f"refund_{reference}",
+            reference=f"refund_{reference}_{secrets.token_hex(4)}",
             status="refunded",
             amount=amount,
         )
