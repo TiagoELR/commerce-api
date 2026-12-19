@@ -138,6 +138,11 @@ async def test_password_reset_flow(client: AsyncClient, outbox: dict[str, str]) 
     )
     assert new_login.status_code == 200
 
+    # Outstanding access tokens are revoked immediately through session_version.
+    old_access = await client.get(f"{API}/users/me", headers=auth_headers(tokens))
+    assert old_access.status_code == 401
+    assert old_access.json()["code"] == "TOKEN_REVOKED"
+
     # Previous refresh token family was revoked.
     refreshed = await client.post(
         f"{API}/auth/refresh", json={"refresh_token": tokens["refresh_token"]}

@@ -1,16 +1,17 @@
-"""Redis-backed fixed-window rate limiting.
+"""Redis-backed fixed-window rate limiting and account lockout.
 
 Sensitive endpoints fail closed when Redis is unavailable; non-sensitive
 endpoints and payment webhooks fail open to avoid turning a cache outage into
 a full outage. Auth endpoints key on the client IP, while checkout is also
 keyed on the authenticated user subject to prevent one user from rotating IPs.
+Increment + expiry are atomic (Lua on Redis, MULTI fallback for emulators).
 """
 
 from __future__ import annotations
 
 import structlog
 from fastapi import Request
-from redis.exceptions import RedisError
+from redis.exceptions import RedisError, ResponseError
 
 from app.core.config import get_settings
 from app.core.errors import RateLimitError, ServiceUnavailableError
@@ -18,6 +19,44 @@ from app.core.redis import get_redis
 from app.core.security import InvalidTokenError, decode_token, hash_token
 
 logger = structlog.get_logger(__name__)
+
+LOGIN_FAILURE_PREFIX = "auth:login_failures:"
+
+_INCR_WINDOW_SCRIPT = """
+local current = redis.call('INCR', KEYS[1])
+if current == 1 then
+  redis.call('EXPIRE', KEYS[1], ARGV[1])
+end
+local ttl = redis.call('TTL', KEYS[1])
+return {current, ttl}
+"""
+
+
+def _rate_limit_unavailable() -> ServiceUnavailableError:
+    return ServiceUnavailableError(
+        "RATE_LIMIT_UNAVAILABLE",
+        "Rate limit backend is temporarily unavailable",
+        headers={"Retry-After": "1"},
+    )
+
+
+async def _increment_window(redis, key: str, window_seconds: int) -> tuple[int, int]:
+    """Atomically increment a fixed-window counter and return (count, ttl)."""
+    window = max(int(window_seconds), 1)
+    try:
+        result = await redis.eval(_INCR_WINDOW_SCRIPT, 1, key, window)
+        return int(result[0]), max(int(result[1]), 1)
+    except ResponseError as exc:
+        # fakeredis does not implement EVAL without the optional Lua engine;
+        # its MULTI/EXEC pipeline is still atomic and keeps tests meaningful.
+        if "unknown command" not in str(exc).lower() or "eval" not in str(exc).lower():
+            raise
+    pipe = redis.pipeline(transaction=True)
+    pipe.set(key, 0, ex=window, nx=True)
+    pipe.incr(key)
+    pipe.ttl(key)
+    _created, current, ttl = await pipe.execute()
+    return int(current), max(int(ttl), 1)
 
 
 def _bearer_subject(request: Request) -> str | None:
@@ -98,20 +137,65 @@ class RateLimiter:
         key = f"ratelimit:{self.scope}:{identity}"
         try:
             redis = get_redis()
-            current = await redis.incr(key)
-            if current == 1:
-                await redis.expire(key, window_seconds)
+            current, ttl = await _increment_window(redis, key, window_seconds)
             if current > limit:
-                ttl = await redis.ttl(key)
-                raise RateLimitError(retry_after=max(ttl, 1))
+                raise RateLimitError(retry_after=ttl)
         except (RedisError, RuntimeError):
             logger.warning("rate_limit_backend_unavailable", scope=self.scope)
             if not self.fail_open:
-                raise ServiceUnavailableError(
-                    "RATE_LIMIT_UNAVAILABLE",
-                    "Rate limit backend is temporarily unavailable",
-                    headers={"Retry-After": "1"},
-                ) from None
+                raise _rate_limit_unavailable() from None
+
+
+def _login_failure_key(email: str) -> str:
+    # Keys are hashed so account e-mails never land in Redis dumps/backups.
+    normalized = email.strip().lower()
+    return f"{LOGIN_FAILURE_PREFIX}{hash_token(normalized)}"
+
+
+async def check_login_lockout(email: str) -> None:
+    """Fail closed and rate-limit an account after repeated failed logins."""
+    settings = get_settings()
+    if not settings.rate_limit_enabled:
+        return
+    key = _login_failure_key(email)
+    try:
+        redis = get_redis()
+        raw = await redis.get(key)
+        failures = int(raw) if raw is not None else 0
+        if failures >= settings.login_max_failed_attempts:
+            ttl = await redis.ttl(key)
+            raise RateLimitError(retry_after=max(int(ttl), 1))
+    except RateLimitError:
+        raise
+    except (RedisError, RuntimeError, ValueError):
+        logger.warning("login_lockout_backend_unavailable")
+        raise _rate_limit_unavailable() from None
+
+
+async def record_login_failure(email: str) -> None:
+    """Increment the per-account failure counter (fail-closed backend)."""
+    settings = get_settings()
+    if not settings.rate_limit_enabled:
+        return
+    key = _login_failure_key(email)
+    try:
+        await _increment_window(get_redis(), key, settings.login_lockout_seconds)
+    except (RedisError, RuntimeError):
+        logger.warning("login_lockout_backend_unavailable")
+        raise _rate_limit_unavailable() from None
+
+
+async def clear_login_failures(email: str) -> None:
+    """Reset the failure counter after a successful login."""
+    settings = get_settings()
+    if not settings.rate_limit_enabled:
+        return
+    key = _login_failure_key(email)
+    try:
+        await get_redis().delete(key)
+    except (RedisError, RuntimeError):
+        logger.warning("login_lockout_backend_unavailable")
+        raise _rate_limit_unavailable() from None
 
 
 # General API throttle (per IP, fail-open).

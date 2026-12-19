@@ -37,6 +37,12 @@ class LoginRequest(BaseModel):
     captcha_token: str | None = Field(default=None, max_length=4096)
 
 
+class MfaSetupRequest(BaseModel):
+    password: str = Field(min_length=1, max_length=128)
+    # Required when MFA is already enabled (re-enrollment).
+    code: str | None = Field(default=None, min_length=6, max_length=16)
+
+
 class MfaSetupResponse(BaseModel):
     secret: str
     otpauth_uri: str

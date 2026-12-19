@@ -65,7 +65,8 @@ async def _resolve_bearer_user(
     try:
         user_id = uuid.UUID(str(payload["sub"]))
         jti = str(payload["jti"])
-    except (ValueError, KeyError) as exc:
+        session_version = int(payload["sv"])
+    except (ValueError, KeyError, TypeError) as exc:
         raise UnauthorizedError("INVALID_TOKEN", "Access token is invalid") from exc
 
     try:
@@ -78,6 +79,8 @@ async def _resolve_bearer_user(
     user = await uow.users.get(user_id)
     if user is None or not user.is_active:
         raise UnauthorizedError("INVALID_TOKEN", "Access token is invalid")
+    if session_version != user.session_version:
+        raise UnauthorizedError("TOKEN_REVOKED", "Session has been revoked")
     annotate_current_span(**{"enduser.id": str(user.id), "enduser.role": user.role.value})
     return user
 

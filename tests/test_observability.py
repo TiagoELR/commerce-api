@@ -5,15 +5,77 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import FastAPI
+from sqlalchemy.exc import IntegrityError
 
 from app.core import observability
 from app.core.config import Settings
+from app.core.errors import _safe_integrity_context
+from app.core.logging import REDACTED, redact_sensitive_data
 
 
 def _settings(**overrides: object) -> Settings:
     values: dict[str, object] = {"_env_file": None, "environment": "test"}
     values.update(overrides)
     return Settings(**values)  # type: ignore[arg-type]
+
+
+def test_log_redaction_masks_credentials_and_links() -> None:
+    event: dict[str, Any] = {
+        "event": "x",
+        "password": "Str0ng-Password-123",
+        "body": "https://shop/reset?token=super-secret&x=1",
+        "authorization": "Bearer abc.def.ghi",
+        "nested": {
+            "token": "opaque-token",
+            "message": (
+                "Authorization: Bearer abc.def and whsec_secretvalue and "
+                "https://shop/verify?token=linksecret&foo=1 password=hunter2"
+            ),
+            "items": ["cmk_test_1234567890_abcdef", "ok"],
+        },
+        "email": "buyer@example.com",
+        "status_code": 401,
+    }
+    sanitized = redact_sensitive_data(None, "info", event)
+
+    assert sanitized["password"] == REDACTED
+    assert sanitized["body"] == REDACTED
+    assert sanitized["authorization"] == REDACTED
+    assert sanitized["nested"]["token"] == REDACTED
+    assert sanitized["nested"]["items"][1] == "ok"
+    assert sanitized["email"] == "buyer@example.com"
+    assert sanitized["status_code"] == 401
+    serialized = str(sanitized)
+    for secret in (
+        "Str0ng-Password-123",
+        "super-secret",
+        "abc.def",
+        "opaque-token",
+        "whsec_secretvalue",
+        "linksecret",
+        "hunter2",
+        "cmk_test_1234567890_abcdef",
+    ):
+        assert secret not in serialized
+
+
+def test_integrity_error_log_context_excludes_row_values() -> None:
+    class FakeOrig(Exception):
+        constraint_name = "users_email_key"
+        sqlstate = "23505"
+
+    exc = IntegrityError(
+        "INSERT INTO users ...",
+        {"email": "secret@example.com"},
+        FakeOrig("duplicate key value violates unique constraint: secret@example.com"),
+    )
+    context = _safe_integrity_context(exc)
+    assert context == {
+        "exception_type": "FakeOrig",
+        "constraint": "users_email_key",
+        "sqlstate": "23505",
+    }
+    assert "secret@example.com" not in str(context)
 
 
 def test_otlp_endpoint_normalization() -> None:

@@ -38,6 +38,11 @@ class Settings(BaseSettings):
     refresh_token_ttl_days: int = 30
     email_token_ttl_hours: int = 24
     password_reset_ttl_minutes: int = 30
+    # Account-scoped brute-force protection on login (hashed normalized e-mail).
+    login_max_failed_attempts: int = 5
+    login_lockout_seconds: int = 900
+    # Hard cap for request bodies (Content-Length and chunked uploads).
+    max_request_body_bytes: int = 1_048_576
     # When true, admin endpoints require MFA to be enabled on the admin user.
     admin_mfa_required: bool = False
     # B2B API keys always expire; callers may request a shorter TTL up to the max.
@@ -167,6 +172,12 @@ class Settings(BaseSettings):
         ):
             if getattr(self, name) < 1:
                 raise ValueError(f"{name.upper()} must be positive")
+        if self.login_max_failed_attempts < 1:
+            raise ValueError("LOGIN_MAX_FAILED_ATTEMPTS must be positive")
+        if self.login_lockout_seconds < 1:
+            raise ValueError("LOGIN_LOCKOUT_SECONDS must be positive")
+        if self.max_request_body_bytes < 1:
+            raise ValueError("MAX_REQUEST_BODY_BYTES must be positive")
         if self.api_key_default_ttl_days < 1:
             raise ValueError("API_KEY_DEFAULT_TTL_DAYS must be positive")
         if self.api_key_max_ttl_days < self.api_key_default_ttl_days:

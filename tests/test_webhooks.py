@@ -40,6 +40,15 @@ ALL_EVENTS = [
     "payment.failed",
 ]
 WEBHOOK_URL = "https://hooks.example.com/commerce"
+PUBLIC_WEBHOOK_IP = "93.184.216.34"
+
+
+@pytest.fixture(autouse=True)
+def public_webhook_dns(monkeypatch):
+    async def resolve(_host: str, _port: int) -> list[str]:
+        return [PUBLIC_WEBHOOK_IP]
+
+    monkeypatch.setattr("app.services.webhooks._resolve_host", resolve)
 
 
 class MockWebhookServer:
@@ -310,6 +319,77 @@ def test_webhook_url_can_opt_in_to_private_networks(monkeypatch) -> None:
         get_settings.cache_clear()
 
 
+async def test_webhook_private_network_opt_in_allows_creation(
+    client: AsyncClient, outbox: dict[str, str], monkeypatch
+) -> None:
+    from app.core.config import get_settings
+
+    headers = auth_headers(await register_and_login(client, outbox, "private-optin@example.com"))
+    monkeypatch.setenv("WEBHOOK_ALLOW_PRIVATE_NETWORKS", "true")
+    get_settings.cache_clear()
+    try:
+        created = await create_endpoint(
+            client, headers, url="http://127.0.0.1:9000/hook", events=["order.created"]
+        )
+        assert created["url"] == "http://127.0.0.1:9000/hook"
+    finally:
+        get_settings.cache_clear()
+
+
+async def test_webhook_url_dns_resolution_blocks_private_and_unresolved(
+    client: AsyncClient, outbox: dict[str, str], monkeypatch
+) -> None:
+    headers = auth_headers(await register_and_login(client, outbox, "dns@example.com"))
+
+    async def mixed_answers(_host: str, _port: int) -> list[str]:
+        return [PUBLIC_WEBHOOK_IP, "10.0.0.5"]
+
+    monkeypatch.setattr("app.services.webhooks._resolve_host", mixed_answers)
+    private = await client.post(
+        f"{API}/users/me/webhook-endpoints",
+        headers=headers,
+        json={
+            "name": "Rebind",
+            "url": "https://rebind.example.com/hook",
+            "events": ["order.created"],
+        },
+    )
+    assert private.status_code == 400
+    assert private.json()["code"] == "INVALID_WEBHOOK_URL"
+
+    async def empty_answers(_host: str, _port: int) -> list[str]:
+        return []
+
+    monkeypatch.setattr("app.services.webhooks._resolve_host", empty_answers)
+    unresolved = await client.post(
+        f"{API}/users/me/webhook-endpoints",
+        headers=headers,
+        json={
+            "name": "Empty",
+            "url": "https://empty.example.com/hook",
+            "events": ["order.created"],
+        },
+    )
+    assert unresolved.status_code == 400
+    assert unresolved.json()["code"] == "INVALID_WEBHOOK_URL"
+
+    async def dns_failure(_host: str, _port: int) -> list[str]:
+        raise OSError("dns unavailable")
+
+    monkeypatch.setattr("app.services.webhooks._resolve_host", dns_failure)
+    failed = await client.post(
+        f"{API}/users/me/webhook-endpoints",
+        headers=headers,
+        json={
+            "name": "Down",
+            "url": "https://down.example.com/hook",
+            "events": ["order.created"],
+        },
+    )
+    assert failed.status_code == 400
+    assert failed.json()["code"] == "INVALID_WEBHOOK_URL"
+
+
 async def test_order_events_are_enqueued_and_signed_delivery(
     client: AsyncClient, outbox: dict[str, str], db: AsyncSession, monkeypatch
 ) -> None:
@@ -339,7 +419,10 @@ async def test_order_events_are_enqueued_and_signed_delivery(
     assert len(server.requests) == 1
     request = server.requests[0]
     assert request.method == "POST"
-    assert str(request.url) == WEBHOOK_URL
+    # Delivery connects to the pinned IP while preserving Host and TLS SNI.
+    assert str(request.url) == f"https://{PUBLIC_WEBHOOK_IP}/commerce"
+    assert request.headers["host"] == "hooks.example.com"
+    assert request.extensions["sni_hostname"] == "hooks.example.com"
     assert request.headers["content-type"] == "application/json"
     assert request.headers["x-webhook-event"] == "order.created"
     assert request.headers["x-webhook-id"] == message.payload["event_id"]
@@ -355,6 +438,32 @@ async def test_order_events_are_enqueued_and_signed_delivery(
     assert stored.status == "sent"
     assert stored.attempts == 1
     assert stored.processed_at is not None
+
+
+async def test_webhook_delivery_revalidates_dns_against_rebinding(
+    client: AsyncClient, outbox: dict[str, str], db: AsyncSession, monkeypatch
+) -> None:
+    admin = auth_headers(await admin_tokens(client, outbox, db))
+    product = await create_product(client, admin, name="Rebind", sku="RB-1", stock=5)
+    customer = auth_headers(await register_and_login(client, outbox, "rebind@example.com"))
+    await create_endpoint(client, customer)
+    await add_to_cart(client, customer, product["id"], 1)
+    await checkout(client, customer)
+    [message] = await webhook_messages()
+
+    async def rebound(_host: str, _port: int) -> list[str]:
+        return ["127.0.0.1"]
+
+    monkeypatch.setattr("app.services.webhooks._resolve_host", rebound)
+    server = MockWebhookServer()
+    server.install(monkeypatch)
+
+    assert await dispatch_batch() == 1
+    assert server.requests == []
+    stored = await load_message(db, message.id)
+    assert stored.status == "pending"
+    assert "webhook target rejected" in (stored.last_error or "")
+    assert "127.0.0.1" not in (stored.last_error or "")
 
 
 async def test_payment_cancel_and_status_events(

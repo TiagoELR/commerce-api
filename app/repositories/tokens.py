@@ -38,10 +38,13 @@ class RefreshTokenRepository(BaseRepository[RefreshToken]):
 class EmailVerificationTokenRepository(BaseRepository[EmailVerificationToken]):
     model = EmailVerificationToken
 
-    async def get_by_hash(self, token_hash: str) -> EmailVerificationToken | None:
-        return await self.session.scalar(
-            select(EmailVerificationToken).where(EmailVerificationToken.token_hash == token_hash)
-        )
+    async def get_by_hash(
+        self, token_hash: str, *, lock: bool = False
+    ) -> EmailVerificationToken | None:
+        stmt = select(EmailVerificationToken).where(EmailVerificationToken.token_hash == token_hash)
+        if lock:
+            stmt = stmt.with_for_update()
+        return await self.session.scalar(stmt)
 
     async def invalidate_pending(self, user_id: uuid.UUID) -> None:
         await self.session.execute(
@@ -62,9 +65,22 @@ class EmailVerificationTokenRepository(BaseRepository[EmailVerificationToken]):
 class PasswordResetTokenRepository(BaseRepository[PasswordResetToken]):
     model = PasswordResetToken
 
-    async def get_by_hash(self, token_hash: str) -> PasswordResetToken | None:
-        return await self.session.scalar(
-            select(PasswordResetToken).where(PasswordResetToken.token_hash == token_hash)
+    async def get_by_hash(
+        self, token_hash: str, *, lock: bool = False
+    ) -> PasswordResetToken | None:
+        stmt = select(PasswordResetToken).where(PasswordResetToken.token_hash == token_hash)
+        if lock:
+            stmt = stmt.with_for_update()
+        return await self.session.scalar(stmt)
+
+    async def invalidate_pending(self, user_id: uuid.UUID) -> None:
+        await self.session.execute(
+            update(PasswordResetToken)
+            .where(
+                PasswordResetToken.user_id == user_id,
+                PasswordResetToken.used_at.is_(None),
+            )
+            .values(used_at=datetime.now(UTC))
         )
 
     async def delete_all_for_user(self, user_id: uuid.UUID) -> None:

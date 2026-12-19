@@ -131,6 +131,18 @@ def _problem(
     )
 
 
+def _safe_integrity_context(exc: IntegrityError) -> dict[str, str | None]:
+    """Extract only driver metadata: SQLAlchemy messages may embed row values."""
+    orig = getattr(exc, "orig", None)
+    constraint = getattr(orig, "constraint_name", None)
+    sqlstate = getattr(orig, "sqlstate", None)
+    return {
+        "exception_type": type(orig).__name__ if orig is not None else type(exc).__name__,
+        "constraint": str(constraint) if constraint else None,
+        "sqlstate": str(sqlstate) if sqlstate else None,
+    }
+
+
 def register_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(AppError)
     async def _app_error(request: Request, exc: AppError) -> JSONResponse:
@@ -165,7 +177,11 @@ def register_exception_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(IntegrityError)
     async def _integrity_error(request: Request, exc: IntegrityError) -> JSONResponse:
-        logger.warning("integrity_error", error=str(exc.orig), path=request.url.path)
+        logger.warning(
+            "integrity_error",
+            path=request.url.path,
+            **_safe_integrity_context(exc),
+        )
         return _problem(
             request,
             status=409,

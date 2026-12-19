@@ -157,6 +157,9 @@ def test_staging_settings_reject_unsafe_values(overrides: dict[str, object], mes
         ("rate_limit_general_limit", 0, "RATE_LIMIT_GENERAL_LIMIT must be positive"),
         ("rate_limit_checkout_limit", 0, "RATE_LIMIT_CHECKOUT_LIMIT must be positive"),
         ("rate_limit_webhook_limit", 0, "RATE_LIMIT_WEBHOOK_LIMIT must be positive"),
+        ("login_max_failed_attempts", 0, "LOGIN_MAX_FAILED_ATTEMPTS must be positive"),
+        ("login_lockout_seconds", 0, "LOGIN_LOCKOUT_SECONDS must be positive"),
+        ("max_request_body_bytes", 0, "MAX_REQUEST_BODY_BYTES must be positive"),
     ],
 )
 def test_general_settings_validate_ranges(field: str, value: object, message: str) -> None:

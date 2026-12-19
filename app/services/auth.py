@@ -8,10 +8,16 @@ from datetime import UTC, datetime, timedelta
 
 import structlog
 from redis.exceptions import RedisError
+from sqlalchemy.orm.attributes import flag_modified
 
 from app.core.config import get_settings
 from app.core.errors import AppError, ConflictError, ForbiddenError, UnauthorizedError
-from app.core.mfa import generate_totp_secret, provisioning_uri, verify_totp
+from app.core.mfa import generate_totp_secret, provisioning_uri, verify_totp_step
+from app.core.rate_limit import (
+    check_login_lockout,
+    clear_login_failures,
+    record_login_failure,
+)
 from app.core.redis import get_redis
 from app.core.security import (
     create_access_token,
@@ -62,7 +68,11 @@ async def _issue_tokens(
         user_agent=(user_agent or "")[:300] or None,
     )
     uow.refresh_tokens.add(record)
-    access_token, _jti, _expires = create_access_token(subject=str(user.id), role=user.role.value)
+    access_token, _jti, _expires = create_access_token(
+        subject=str(user.id),
+        role=user.role.value,
+        session_version=user.session_version,
+    )
     return TokenPair(
         access_token=access_token,
         refresh_token=raw_refresh,
@@ -112,6 +122,13 @@ async def register_user(
     return user
 
 
+async def _verify_and_consume_totp(uow: UnitOfWork, user: User, code: str | None) -> bool:
+    step = verify_totp_step(user.mfa_secret, code)
+    if step is None:
+        return False
+    return await uow.users.consume_totp_step(user.id, step)
+
+
 async def authenticate(
     uow: UnitOfWork,
     email: str,
@@ -121,29 +138,46 @@ async def authenticate(
     ip_address: str | None = None,
     user_agent: str | None = None,
 ) -> TokenPair:
-    user = await uow.users.get_by_email(normalize_email(email))
+    normalized = normalize_email(email)
+    await check_login_lockout(normalized)
+    user = await uow.users.get_by_email(normalized)
     password_ok = verify_password(password, user.hashed_password if user else None)
     if user is None or not password_ok:
+        await record_login_failure(normalized)
         raise UnauthorizedError("INVALID_CREDENTIALS", "Invalid e-mail or password")
     if not user.is_active:
         raise ForbiddenError("ACCOUNT_DISABLED", "Account is disabled")
     if not user.is_email_verified:
         raise ForbiddenError("EMAIL_NOT_VERIFIED", "Verify your e-mail before signing in")
-    if user.mfa_enabled and not verify_totp(user.mfa_secret, otp):
+    if user.mfa_enabled and not await _verify_and_consume_totp(uow, user, otp):
+        await record_login_failure(normalized)
         raise UnauthorizedError("INVALID_MFA_CODE", "Invalid or missing MFA code")
 
     if password_needs_rehash(user.hashed_password):
         user.hashed_password = hash_password(password)
     user.last_login_at = datetime.now(UTC)
     tokens = await _issue_tokens(uow, user, ip_address=ip_address, user_agent=user_agent)
+    await clear_login_failures(normalized)
     await uow.commit()
     return tokens
 
 
-async def setup_mfa(uow: UnitOfWork, user: User) -> tuple[str, str]:
+async def setup_mfa(
+    uow: UnitOfWork, user: User, password: str, *, code: str | None = None
+) -> tuple[str, str]:
+    """Rotate/generate the TOTP secret; re-enrollment requires password + current code."""
+    if not verify_password(password, user.hashed_password):
+        raise UnauthorizedError("INVALID_CREDENTIALS", "Invalid password")
+    if user.mfa_enabled:
+        if not code or not await _verify_and_consume_totp(uow, user, code):
+            raise AppError("INVALID_MFA_CODE", "Invalid MFA code", status_code=400)
     secret = generate_totp_secret()
     user.mfa_secret = secret
     user.mfa_enabled = False
+    user.mfa_last_used_step = None
+    # The SQL update above may have advanced the step in the database while the
+    # in-memory value stayed stale; force the reset to persist with the new secret.
+    flag_modified(user, "mfa_last_used_step")
     await uow.commit()
     return secret, provisioning_uri(secret, user.email, issuer=get_settings().app_name)
 
@@ -151,7 +185,7 @@ async def setup_mfa(uow: UnitOfWork, user: User) -> tuple[str, str]:
 async def enable_mfa(uow: UnitOfWork, user: User, code: str) -> None:
     if not user.mfa_secret:
         raise ConflictError("MFA_NOT_CONFIGURED", "Start MFA setup before enabling it")
-    if not verify_totp(user.mfa_secret, code):
+    if not await _verify_and_consume_totp(uow, user, code):
         raise AppError("INVALID_MFA_CODE", "Invalid MFA code", status_code=400)
     user.mfa_enabled = True
     await uow.commit()
@@ -162,10 +196,12 @@ async def disable_mfa(uow: UnitOfWork, user: User, password: str, code: str) -> 
         raise ConflictError("MFA_NOT_ENABLED", "MFA is not enabled for this account")
     if not verify_password(password, user.hashed_password):
         raise UnauthorizedError("INVALID_CREDENTIALS", "Invalid password")
-    if not verify_totp(user.mfa_secret, code):
+    if not await _verify_and_consume_totp(uow, user, code):
         raise AppError("INVALID_MFA_CODE", "Invalid MFA code", status_code=400)
     user.mfa_enabled = False
     user.mfa_secret = None
+    user.mfa_last_used_step = None
+    flag_modified(user, "mfa_last_used_step")
     await uow.commit()
 
 
@@ -186,6 +222,7 @@ async def delete_account(
     user.is_email_verified = False
     user.mfa_enabled = False
     user.mfa_secret = None
+    user.session_version += 1
     await uow.addresses.delete_for_user(user.id)
     await uow.carts.delete_for_user(user.id)
     await uow.refresh_tokens.revoke_all_for_user(user.id, "account_deleted")
@@ -267,7 +304,7 @@ async def revoke_session(
 
 
 async def verify_email(uow: UnitOfWork, raw_token: str) -> None:
-    record = await uow.email_tokens.get_by_hash(hash_token(raw_token))
+    record = await uow.email_tokens.get_by_hash(hash_token(raw_token), lock=True)
     now = datetime.now(UTC)
     if record is None or record.used_at is not None or record.expires_at <= now:
         raise AppError(
@@ -283,6 +320,7 @@ async def verify_email(uow: UnitOfWork, raw_token: str) -> None:
             status_code=400,
         )
     user.is_email_verified = True
+    await uow.email_tokens.invalidate_pending(user.id)
     record.used_at = now
     await uow.commit()
 
@@ -316,6 +354,7 @@ async def request_password_reset(uow: UnitOfWork, email: str) -> None:
     user = await uow.users.get_by_email(normalize_email(email))
     if user is None or not user.is_active:
         return  # never leak account existence
+    await uow.password_reset_tokens.invalidate_pending(user.id)
     raw_token, token_hash = generate_opaque_token()
     uow.password_reset_tokens.add(
         PasswordResetToken(
@@ -337,7 +376,7 @@ async def request_password_reset(uow: UnitOfWork, email: str) -> None:
 
 
 async def reset_password(uow: UnitOfWork, raw_token: str, new_password: str) -> None:
-    record = await uow.password_reset_tokens.get_by_hash(hash_token(raw_token))
+    record = await uow.password_reset_tokens.get_by_hash(hash_token(raw_token), lock=True)
     now = datetime.now(UTC)
     if record is None or record.used_at is not None or record.expires_at <= now:
         raise AppError("INVALID_RESET_TOKEN", "Reset token is invalid or expired", status_code=400)
@@ -345,7 +384,9 @@ async def reset_password(uow: UnitOfWork, raw_token: str, new_password: str) -> 
     if user is None or not user.is_active:
         raise AppError("INVALID_RESET_TOKEN", "Reset token is invalid or expired", status_code=400)
     user.hashed_password = hash_password(new_password)
+    user.session_version += 1
     record.used_at = now
+    await uow.password_reset_tokens.invalidate_pending(user.id)
     await uow.refresh_tokens.revoke_all_for_user(user.id, "password_reset")
     await uow.commit()
 
@@ -356,5 +397,7 @@ async def change_password(
     if not verify_password(current_password, user.hashed_password):
         raise UnauthorizedError("INVALID_CURRENT_PASSWORD", "Current password is incorrect")
     user.hashed_password = hash_password(new_password)
+    user.session_version += 1
+    await uow.password_reset_tokens.invalidate_pending(user.id)
     await uow.refresh_tokens.revoke_all_for_user(user.id, "password_change")
     await uow.commit()

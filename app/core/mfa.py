@@ -42,6 +42,38 @@ def totp_code(
     return f"{binary % (10**digits):0{digits}d}"
 
 
+def verify_totp_step(
+    secret: str | None,
+    code: str | None,
+    *,
+    timestamp: int | None = None,
+    period: int = DEFAULT_PERIOD,
+    digits: int = DEFAULT_DIGITS,
+    valid_window: int = 1,
+) -> int | None:
+    """Return the matched TOTP time-step counter, or ``None`` when invalid."""
+    if not secret or not code:
+        return None
+    cleaned = code.strip().replace(" ", "")
+    if len(cleaned) != digits or not cleaned.isdigit():
+        return None
+    moment = int(time.time() if timestamp is None else timestamp)
+    try:
+        for offset in range(-valid_window, valid_window + 1):
+            candidate_timestamp = moment + offset * period
+            candidate = totp_code(
+                secret,
+                timestamp=candidate_timestamp,
+                period=period,
+                digits=digits,
+            )
+            if hmac.compare_digest(candidate, cleaned):
+                return candidate_timestamp // period
+    except ValueError:
+        return None
+    return None
+
+
 def verify_totp(
     secret: str | None,
     code: str | None,
@@ -51,25 +83,17 @@ def verify_totp(
     digits: int = DEFAULT_DIGITS,
     valid_window: int = 1,
 ) -> bool:
-    if not secret or not code:
-        return False
-    cleaned = code.strip().replace(" ", "")
-    if len(cleaned) != digits or not cleaned.isdigit():
-        return False
-    moment = int(time.time() if timestamp is None else timestamp)
-    try:
-        for offset in range(-valid_window, valid_window + 1):
-            candidate = totp_code(
-                secret,
-                timestamp=moment + offset * period,
-                period=period,
-                digits=digits,
-            )
-            if hmac.compare_digest(candidate, cleaned):
-                return True
-    except ValueError:
-        return False
-    return False
+    return (
+        verify_totp_step(
+            secret,
+            code,
+            timestamp=timestamp,
+            period=period,
+            digits=digits,
+            valid_window=valid_window,
+        )
+        is not None
+    )
 
 
 def provisioning_uri(secret: str, email: str, *, issuer: str = "commerce-api") -> str:

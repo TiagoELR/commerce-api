@@ -23,6 +23,7 @@ from app.schemas.auth import (
     LogoutRequest,
     MfaCodeRequest,
     MfaDisableRequest,
+    MfaSetupRequest,
     MfaSetupResponse,
     RefreshRequest,
     RegisterRequest,
@@ -153,8 +154,8 @@ async def reset_password(payload: ResetPasswordRequest, uow: Uow) -> Message:
     response_model=MfaSetupResponse,
     dependencies=[Depends(mfa_limiter)],
 )
-async def mfa_setup(user: CurrentUser, uow: Uow) -> MfaSetupResponse:
-    secret, uri = await auth_service.setup_mfa(uow, user)
+async def mfa_setup(payload: MfaSetupRequest, user: CurrentUser, uow: Uow) -> MfaSetupResponse:
+    secret, uri = await auth_service.setup_mfa(uow, user, payload.password, code=payload.code)
     return MfaSetupResponse(secret=secret, otpauth_uri=uri)
 
 

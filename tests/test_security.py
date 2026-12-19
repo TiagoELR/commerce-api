@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import types
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import fakeredis.aioredis
 import pytest
@@ -54,6 +54,41 @@ def test_jwt_roundtrip_and_type_confusion() -> None:
         decode_token(token + "tampered", expected_type="access")
 
 
+def test_jwt_without_kid_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    import jwt
+
+    from app.core import config as config_module
+    from app.core import security as security_module
+
+    settings = config_module.Settings(
+        _env_file=None,
+        environment="test",
+        secret_key="s" * 40,
+        jwt_keys={"v1": "k" * 40},
+        jwt_active_kid="v1",
+    )
+    monkeypatch.setattr(security_module, "get_settings", lambda: settings)
+    now = datetime.now(UTC)
+    payload = {
+        "sub": "user-id",
+        "role": "customer",
+        "type": "access",
+        "jti": "jti-1",
+        "sv": 0,
+        "iat": now,
+        "exp": now + timedelta(minutes=15),
+        "iss": settings.jwt_issuer,
+        "aud": settings.jwt_audience,
+    }
+    # A token signed with SECRET_KEY (or any key) but lacking kid is legacy/invalid.
+    legacy = jwt.encode(payload, settings.secret_key.get_secret_value(), algorithm="HS256")
+    with pytest.raises(InvalidTokenError):
+        decode_token(legacy, expected_type="access")
+    no_kid_with_keyring = jwt.encode(payload, "k" * 40, algorithm="HS256")
+    with pytest.raises(InvalidTokenError):
+        decode_token(no_kid_with_keyring, expected_type="access")
+
+
 def test_opaque_tokens_are_hashed() -> None:
     raw, hashed = generate_opaque_token()
     assert raw != hashed
@@ -80,6 +115,8 @@ async def test_rate_limiter_blocks_after_limit(monkeypatch) -> None:
     with pytest.raises(RateLimitError) as exc:
         await limiter(FakeRequest())  # type: ignore[arg-type]
     assert exc.value.headers["Retry-After"]
+    # Increment and TTL are written atomically, so the counter always expires.
+    assert await fake_redis.ttl("ratelimit:test:ip:10.0.0.1") > 0
     await fake_redis.aclose()
 
 

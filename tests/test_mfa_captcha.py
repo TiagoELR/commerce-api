@@ -8,11 +8,31 @@ import pytest
 from httpx import AsyncClient
 from pydantic import SecretStr
 
+from app.core import mfa as mfa_module
 from app.core.errors import AppError, ServiceUnavailableError
 from app.core.mfa import generate_totp_secret, provisioning_uri, totp_code, verify_totp
 from tests.helpers import API, PASSWORD, auth_headers, login, register_and_login
 
 RFC_SECRET = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+
+
+class FakeClock:
+    def __init__(self) -> None:
+        self.now = 1_800_000_000
+
+    def time(self) -> float:
+        return float(self.now)
+
+    def advance(self, seconds: int = 30) -> None:
+        self.now += seconds
+
+
+@pytest.fixture
+def totp_clock(monkeypatch: pytest.MonkeyPatch) -> FakeClock:
+    clock = FakeClock()
+    # Replace only the time reference used by the TOTP module.
+    monkeypatch.setattr(mfa_module, "time", clock)
+    return clock
 
 
 def test_totp_matches_rfc6238_vectors() -> None:
@@ -30,13 +50,13 @@ def test_totp_matches_rfc6238_vectors() -> None:
 
 
 async def test_mfa_setup_enable_login_and_disable(
-    client: AsyncClient, outbox: dict[str, str]
+    client: AsyncClient, outbox: dict[str, str], totp_clock: FakeClock
 ) -> None:
     email = "mfa@example.com"
     tokens = await register_and_login(client, outbox, email)
     headers = auth_headers(tokens)
 
-    setup = await client.post(f"{API}/auth/mfa/setup", headers=headers)
+    setup = await client.post(f"{API}/auth/mfa/setup", headers=headers, json={"password": PASSWORD})
     assert setup.status_code == 200, setup.text
     secret = setup.json()["secret"]
     assert setup.json()["otpauth_uri"].startswith("otpauth://totp/")
@@ -52,16 +72,27 @@ async def test_mfa_setup_enable_login_and_disable(
     )
     assert enable.status_code == 200
 
+    totp_clock.advance()
     missing = await client.post(f"{API}/auth/login", json={"email": email, "password": PASSWORD})
     assert missing.status_code == 401
     assert missing.json()["code"] == "INVALID_MFA_CODE"
 
+    code = totp_code(secret)
     ok = await client.post(
         f"{API}/auth/login",
-        json={"email": email, "password": PASSWORD, "otp": totp_code(secret)},
+        json={"email": email, "password": PASSWORD, "otp": code},
     )
     assert ok.status_code == 200, ok.text
 
+    # TOTP codes are single-use: replaying the same time-step is rejected.
+    replay = await client.post(
+        f"{API}/auth/login",
+        json={"email": email, "password": PASSWORD, "otp": code},
+    )
+    assert replay.status_code == 401
+    assert replay.json()["code"] == "INVALID_MFA_CODE"
+
+    totp_clock.advance()
     wrong_password = await client.post(
         f"{API}/auth/mfa/disable",
         headers=headers,
@@ -78,8 +109,80 @@ async def test_mfa_setup_enable_login_and_disable(
     assert (await login(client, email))["access_token"]
 
 
+async def test_mfa_reenrollment_requires_password_and_current_code(
+    client: AsyncClient, outbox: dict[str, str], totp_clock: FakeClock
+) -> None:
+    email = "mfa-reenroll@example.com"
+    tokens = await register_and_login(client, outbox, email)
+    headers = auth_headers(tokens)
+
+    setup = await client.post(f"{API}/auth/mfa/setup", headers=headers, json={"password": PASSWORD})
+    assert setup.status_code == 200, setup.text
+    secret = setup.json()["secret"]
+    enable = await client.post(
+        f"{API}/auth/mfa/enable", headers=headers, json={"code": totp_code(secret)}
+    )
+    assert enable.status_code == 200
+    totp_clock.advance()
+
+    # An access token alone can no longer disable/replace MFA.
+    no_body = await client.post(f"{API}/auth/mfa/setup", headers=headers)
+    assert no_body.status_code == 422
+
+    wrong_password = await client.post(
+        f"{API}/auth/mfa/setup",
+        headers=headers,
+        json={"password": "Wrong-Password-123", "code": totp_code(secret)},
+    )
+    assert wrong_password.status_code == 401
+    assert wrong_password.json()["code"] == "INVALID_CREDENTIALS"
+
+    missing_code = await client.post(
+        f"{API}/auth/mfa/setup",
+        headers=headers,
+        json={"password": PASSWORD},
+    )
+    assert missing_code.status_code == 400
+    assert missing_code.json()["code"] == "INVALID_MFA_CODE"
+
+    still_enabled = await client.post(
+        f"{API}/auth/login", json={"email": email, "password": PASSWORD}
+    )
+    assert still_enabled.status_code == 401
+    assert still_enabled.json()["code"] == "INVALID_MFA_CODE"
+
+    rotated = await client.post(
+        f"{API}/auth/mfa/setup",
+        headers=headers,
+        json={"password": PASSWORD, "code": totp_code(secret)},
+    )
+    assert rotated.status_code == 200, rotated.text
+    new_secret = rotated.json()["secret"]
+    assert new_secret != secret
+
+    # Until the new secret is confirmed MFA is disabled, and the fresh secret
+    # can be enabled with the current time-step.
+    password_only = await login(client, email)
+    assert password_only["access_token"]
+    enable_new = await client.post(
+        f"{API}/auth/mfa/enable", headers=headers, json={"code": totp_code(new_secret)}
+    )
+    assert enable_new.status_code == 200
+
+    totp_clock.advance()
+    ok = await client.post(
+        f"{API}/auth/login",
+        json={"email": email, "password": PASSWORD, "otp": totp_code(new_secret)},
+    )
+    assert ok.status_code == 200, ok.text
+
+
 async def test_mfa_enable_requires_setup_and_admin_mfa_enforcement(
-    client: AsyncClient, outbox: dict[str, str], monkeypatch: pytest.MonkeyPatch, db
+    client: AsyncClient,
+    outbox: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    db,
+    totp_clock: FakeClock,
 ) -> None:
     from app.api import deps
     from tests.helpers import promote_to_admin, register, verify_email
@@ -104,7 +207,7 @@ async def test_mfa_enable_requires_setup_and_admin_mfa_enforcement(
     assert blocked.status_code == 403
     assert blocked.json()["code"] == "MFA_REQUIRED"
 
-    setup = await client.post(f"{API}/auth/mfa/setup", headers=headers)
+    setup = await client.post(f"{API}/auth/mfa/setup", headers=headers, json={"password": PASSWORD})
     secret = setup.json()["secret"]
     enable = await client.post(
         f"{API}/auth/mfa/enable", headers=headers, json={"code": totp_code(secret)}

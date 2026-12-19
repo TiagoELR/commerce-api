@@ -36,10 +36,11 @@ stack trace; logs correlacionam pelo `request_id` e `trace_id`.
 | HTTP | `code` | Quando |
 |---|---|---|
 | 401 | `UNAUTHORIZED` / `NOT_AUTHENTICATED` | Token ausente ou inválido |
-| 401 | `INVALID_TOKEN` | JWT malformado/assinatura inválida/expirado (`kid` desconhecido) |
+| 401 | `INVALID_TOKEN` | JWT malformado/assinatura inválida/expirado, `kid` ausente ou desconhecido, ou claim `sv` inválida |
+| 401 | `TOKEN_REVOKED` | Access token denylistado (logout) ou emitido antes de troca/reset de senha (`sv` divergente) |
 | 401 | `INVALID_CREDENTIALS` | Login com e-mail/senha errados ou senha de confirmação inválida |
-| 401 | `INVALID_REFRESH_TOKEN` / `TOKEN_REVOKED` / `REFRESH_TOKEN_EXPIRED` / `REFRESH_TOKEN_REUSED` | Fluxo de refresh/logout; reuso revoga a família |
-| 401 | `INVALID_MFA_CODE` | Login com MFA ativo e `otp` ausente/errado |
+| 401 | `INVALID_REFRESH_TOKEN` / `REFRESH_TOKEN_EXPIRED` / `REFRESH_TOKEN_REUSED` | Fluxo de refresh; reuso revoga a família |
+| 401 | `INVALID_MFA_CODE` | Login com MFA ativo e `otp` ausente/errado/reutilizado (anti-replay) |
 | 401 | `INVALID_SIGNATURE` | Assinatura HMAC de webhook inválida |
 | 401 | `INVALID_API_KEY` / `API_KEY_REVOKED` / `API_KEY_EXPIRED` | `X-API-Key` inválida, revogada ou expirada em endpoint com escopo |
 | 403 | `FORBIDDEN` / `ADMIN_REQUIRED` | RBAC insuficiente |
@@ -69,7 +70,7 @@ resposta de criação/rotação; a listagem expõe apenas prefixo, escopos, data
 
 | HTTP | `code` | Quando |
 |---|---|---|
-| 400 | `INVALID_WEBHOOK_URL` | URL fora de `http`/`https`, com credenciais, localhost/IP privado (salvo `WEBHOOK_ALLOW_PRIVATE_NETWORKS`), ou HTTP em produção |
+| 400 | `INVALID_WEBHOOK_URL` | URL fora de `http`/`https`, com credenciais, host não resolvido ou que resolve para IP privado/loopback/link-local/reservado (salvo `WEBHOOK_ALLOW_PRIVATE_NETWORKS`), ou HTTP em produção |
 | 404 | `WEBHOOK_ENDPOINT_NOT_FOUND` | Endpoint inexistente ou de outro usuário |
 | 422 | `VALIDATION_ERROR` | Eventos vazios/desconhecidos, nome/URL inválidos ou payload inválido |
 
@@ -82,7 +83,8 @@ administrativo (`OUTBOX_MESSAGE_*`/`UNKNOWN_OUTBOX_TOPIC`).
 
 | HTTP | `code` | Quando |
 |---|---|---|
-| 400 | `INVALID_MFA_CODE` | `POST /auth/mfa/enable|disable` com código TOTP inválido |
+| 400 | `INVALID_MFA_CODE` | `POST /auth/mfa/enable|disable` ou reenroll em `mfa/setup` com código TOTP inválido/reutilizado |
+| 401 | `INVALID_CREDENTIALS` | `POST /auth/mfa/setup` com senha incorreta (também exigida no primeiro setup) |
 | 409 | `MFA_NOT_CONFIGURED` | `enable` antes de `mfa/setup` |
 | 409 | `MFA_NOT_ENABLED` | `disable` sem MFA ativo |
 | 400 | `CAPTCHA_REQUIRED` | `CAPTCHA_PROVIDER` ativo e token ausente |
@@ -98,8 +100,9 @@ de pedidos é preservado para obrigações fiscais.
 
 | HTTP | `code` | Quando |
 |---|---|---|
-| 429 | `RATE_LIMITED` | Limite excedido; `Retry-After` informa os segundos |
-| 503 | `RATE_LIMIT_UNAVAILABLE` | Redis indisponível em rota sensível (login/registro/recuperação/MFA/checkout); `Retry-After: 1` |
+| 413 | `REQUEST_BODY_TOO_LARGE` | Corpo excede `MAX_REQUEST_BODY_BYTES` (padrão 1 MiB), por `Content-Length` ou streaming |
+| 429 | `RATE_LIMITED` | Limite excedido ou conta bloqueada após `LOGIN_MAX_FAILED_ATTEMPTS` falhas de login; `Retry-After` informa os segundos |
+| 503 | `RATE_LIMIT_UNAVAILABLE` | Redis indisponível em rota sensível (login/lockout/registro/recuperação/MFA/checkout/API keys); `Retry-After: 1` |
 | 503 | `DATABASE_UNAVAILABLE` | Falha de banco não tratada |
 | 500 | `INTERNAL_ERROR` | Exceção inesperada (sem detalhes internos) |
 
@@ -108,7 +111,12 @@ Rate limits padrão (configuráveis): geral 300/60s por IP (fail-open); login
 usuário), checkout 20/60s por usuário, API keys 120/60s por hash da chave —
 todos fail-closed; webhook 120/60s por IP (fail-open, pois o banco deduplica
 eventos). O limiter de checkout também identifica requisições por API key
-quando não há Bearer.
+quando não há Bearer. Além do limite por IP, o login aplica lockout por conta
+(e-mail normalizado, chave Redis com hash SHA-256): após
+`LOGIN_MAX_FAILED_ATTEMPTS` (padrão 5) falhas de senha/MFA em
+`LOGIN_LOCKOUT_SECONDS` (padrão 900 s), novas tentativas retornam `429
+RATE_LIMITED` mesmo para contas inexistentes; um login bem-sucedido zera o
+contador.
 
 ### Validação e recursos
 

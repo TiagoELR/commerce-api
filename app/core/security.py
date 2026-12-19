@@ -52,7 +52,9 @@ def password_needs_rehash(hashed_password: str) -> bool:
         return True
 
 
-def create_access_token(*, subject: str, role: str) -> tuple[str, str, datetime]:
+def create_access_token(
+    *, subject: str, role: str, session_version: int = 0
+) -> tuple[str, str, datetime]:
     """Return (encoded JWT, jti, expires_at)."""
     settings = get_settings()
     now = datetime.now(UTC)
@@ -64,6 +66,7 @@ def create_access_token(*, subject: str, role: str) -> tuple[str, str, datetime]
         "role": role,
         "type": "access",
         "jti": jti,
+        "sv": session_version,
         "iat": now,
         "exp": expires_at,
         "iss": settings.jwt_issuer,
@@ -85,23 +88,19 @@ def decode_token(token: str, *, expected_type: TokenType) -> dict[str, Any]:
     except jwt.PyJWTError as exc:
         raise InvalidTokenError(str(exc)) from exc
     kid = header.get("kid")
-    keyring = settings.jwt_keyring()
-    if kid is None:
-        # Tokens issued before key rotation have no kid header and use SECRET_KEY.
-        verification_key = settings.secret_key.get_secret_value()
-    else:
-        candidate = keyring.get(str(kid))
-        if candidate is None:
-            raise InvalidTokenError("unknown signing key")
-        verification_key = candidate
+    if not isinstance(kid, str) or not kid:
+        raise InvalidTokenError("missing signing key id")
+    candidate = settings.jwt_keyring().get(kid)
+    if candidate is None:
+        raise InvalidTokenError("unknown signing key")
     try:
         payload = jwt.decode(
             token,
-            verification_key,
+            candidate,
             algorithms=[settings.jwt_algorithm],
             audience=settings.jwt_audience,
             issuer=settings.jwt_issuer,
-            options={"require": ["exp", "iat", "sub", "jti", "type"]},
+            options={"require": ["exp", "iat", "sub", "jti", "type", "sv"]},
         )
     except jwt.PyJWTError as exc:
         raise InvalidTokenError(str(exc)) from exc

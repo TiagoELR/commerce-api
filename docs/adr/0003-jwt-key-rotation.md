@@ -12,9 +12,9 @@ resposta a incidentes de vazamento.
   `JWT_ACTIVE_KID` seleciona a chave de assinatura; sem `JWT_KEYS`, usa-se
   `SECRET_KEY` com `kid` `v1`.
 - Tokens novos carregam o header `kid` (PyJWT `headers={"kid": ...}`).
-- `decode_token` lê o `kid` não verificado, busca a chave no keyring e valida
-  assinatura/claims; tokens legados sem `kid` continuam aceitos com
-  `SECRET_KEY` até expirarem.
+- `decode_token` exige o header `kid` (presente e conhecido no keyring) e
+  valida assinatura/claims; tokens sem `kid` são rejeitados com
+  `401 INVALID_TOKEN` (não há fallback para `SECRET_KEY`).
 - Em produção, todas as chaves precisam ter ≥ 32 caracteres e o `kid` ativo
   precisa existir no keyring.
 - Segredos são entregues via Secret/External Secrets; exemplos em
@@ -26,4 +26,7 @@ resposta a incidentes de vazamento.
   o TTL máximo (access + refresh) e remova a chave antiga.
 - Em incidente de vazamento, remova a chave comprometida imediatamente (invalida
   tokens assinados por ela) e revogue refresh tokens conforme necessário.
-- `kid` desconhecido resulta em 401 `INVALID_TOKEN`.
+- `kid` ausente ou desconhecido resulta em 401 `INVALID_TOKEN`.
+- Tokens de acesso também carregam `sv` (`users.session_version`); troca/reset
+  de senha incrementa a versão e revoga access tokens imediatamente
+  (`401 TOKEN_REVOKED`), sem depender do TTL curto ou do Redis.

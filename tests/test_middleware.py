@@ -1,0 +1,131 @@
+"""Pure ASGI middleware: request IDs, security headers and body-size limits."""
+
+from __future__ import annotations
+
+import json
+
+from httpx import AsyncClient
+
+from app.core.middleware import BodySizeLimitMiddleware
+from tests.helpers import API
+
+
+def _scope(*, headers: list[tuple[bytes, bytes]] | None = None) -> dict:
+    return {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": "/upload",
+        "raw_path": b"/upload",
+        "query_string": b"",
+        "root_path": "",
+        "headers": headers or [],
+        "client": ("127.0.0.1", 12345),
+        "server": ("test", 80),
+        "state": {"request_id": "req-1"},
+    }
+
+
+def _response(messages: list[dict]) -> tuple[int, dict[str, str], bytes]:
+    start = next(message for message in messages if message["type"] == "http.response.start")
+    headers = {key.decode(): value.decode() for key, value in start["headers"]}
+    body = b"".join(
+        message.get("body", b"") for message in messages if message["type"] == "http.response.body"
+    )
+    return start["status"], headers, body
+
+
+async def test_body_limit_rejects_declared_content_length() -> None:
+    inner_called = False
+
+    async def inner(scope, receive, send) -> None:  # type: ignore[no-untyped-def]
+        nonlocal inner_called
+        inner_called = True
+
+    middleware = BodySizeLimitMiddleware(inner, max_body_bytes=5)
+    messages: list[dict] = []
+
+    async def receive() -> dict:
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message: dict) -> None:
+        messages.append(message)
+
+    scope = _scope(headers=[(b"content-length", b"10")])
+    await middleware(scope, receive, send)  # type: ignore[arg-type]
+
+    status, headers, body = _response(messages)
+    assert status == 413
+    assert headers["content-type"].startswith("application/problem+json")
+    assert json.loads(body)["code"] == "REQUEST_BODY_TOO_LARGE"
+    assert json.loads(body)["request_id"] == "req-1"
+    assert inner_called is False
+
+
+async def test_body_limit_rejects_streamed_chunked_body() -> None:
+    chunks = [b"12345", b"67890"]
+    index = 0
+
+    async def inner(scope, receive, send) -> None:  # type: ignore[no-untyped-def]
+        while True:
+            message = await receive()
+            if not message.get("more_body"):
+                break
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"ok"})
+
+    async def receive() -> dict:
+        nonlocal index
+        if index < len(chunks):
+            chunk = chunks[index]
+            index += 1
+            return {
+                "type": "http.request",
+                "body": chunk,
+                "more_body": index < len(chunks),
+            }
+        return {"type": "http.disconnect"}
+
+    messages: list[dict] = []
+
+    async def send(message: dict) -> None:
+        messages.append(message)
+
+    middleware = BodySizeLimitMiddleware(inner, max_body_bytes=8)
+    await middleware(_scope(), receive, send)  # type: ignore[arg-type]
+
+    status, headers, body = _response(messages)
+    assert status == 413
+    assert headers["content-type"].startswith("application/problem+json")
+    assert json.loads(body)["code"] == "REQUEST_BODY_TOO_LARGE"
+
+
+async def test_request_body_limit_integration_and_headers(client: AsyncClient) -> None:
+    limit = 1_048_576
+    response = await client.post(
+        f"{API}/auth/login",
+        content=b"x" * (limit + 1),
+        headers={"content-type": "application/json", "X-Request-ID": "oversize-1"},
+    )
+    assert response.status_code == 413
+    assert response.headers["content-type"].startswith("application/problem+json")
+    assert response.headers["x-request-id"] == "oversize-1"
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert (
+        response.headers["content-security-policy"] == "default-src 'none'; frame-ancestors 'none'"
+    )
+    payload = response.json()
+    assert payload["code"] == "REQUEST_BODY_TOO_LARGE"
+    assert payload["request_id"] == "oversize-1"
+
+
+async def test_request_id_is_propagated_and_sanitized(client: AsyncClient) -> None:
+    preserved = await client.get("/health/live", headers={"X-Request-ID": "trace_abc-123"})
+    assert preserved.status_code == 200
+    assert preserved.headers["x-request-id"] == "trace_abc-123"
+
+    sanitized = await client.get("/health/live", headers={"X-Request-ID": "bad/id with spaces"})
+    assert sanitized.status_code == 200
+    assert sanitized.headers["x-request-id"] == "badidwithspaces"

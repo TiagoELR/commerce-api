@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import ipaddress
 import json
 import secrets
+import socket
 import time
 import uuid
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 import structlog
@@ -42,8 +45,21 @@ def _invalid_url(message: str) -> AppError:
     return AppError("INVALID_WEBHOOK_URL", message, status_code=400)
 
 
+def _is_blocked_address(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        address = address.ipv4_mapped
+    return (
+        address.is_private
+        or address.is_loopback
+        or address.is_link_local
+        or address.is_reserved
+        or address.is_multicast
+        or address.is_unspecified
+    )
+
+
 def validate_webhook_url(url: str) -> str:
-    """Validate scheme/host and block SSRF-prone local/private targets by default."""
+    """Validate scheme/host and block SSRF-prone local/private literals by default."""
     candidate = url.strip()
     if any(character.isspace() or ord(character) < 0x20 for character in candidate):
         raise _invalid_url("Webhook URL must not contain whitespace or control characters")
@@ -72,16 +88,88 @@ def validate_webhook_url(url: str) -> str:
         except ValueError:
             pass
         else:
-            if (
-                address.is_private
-                or address.is_loopback
-                or address.is_link_local
-                or address.is_reserved
-                or address.is_multicast
-                or address.is_unspecified
-            ):
+            if _is_blocked_address(address):
                 raise _invalid_url("Webhook URL must not target private or reserved addresses")
     return candidate
+
+
+async def _resolve_host(host: str, port: int) -> list[str]:
+    """Resolve a hostname to every address (monkeypatched in tests)."""
+    loop = asyncio.get_running_loop()
+    infos = await loop.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    addresses: list[str] = []
+    for _family, _type, _proto, _canonname, sockaddr in infos:
+        address = str(sockaddr[0])
+        if address not in addresses:
+            addresses.append(address)
+    return addresses
+
+
+@dataclass(frozen=True)
+class WebhookTarget:
+    """Validated URL pinned to one resolved IP while preserving Host/SNI."""
+
+    original_url: str
+    connect_url: str
+    hostname: str
+    host_header: str
+    scheme: str
+    ip: str
+
+
+async def resolve_webhook_target(url: str) -> WebhookTarget:
+    """Resolve DNS, reject private targets across every answer and pin one IP."""
+    candidate = validate_webhook_url(url)
+    parsed = urlsplit(candidate)
+    hostname = parsed.hostname or ""
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    settings = get_settings()
+    try:
+        literal = ipaddress.ip_address(hostname)
+    except ValueError:
+        try:
+            addresses = await _resolve_host(hostname, port)
+        except OSError as exc:
+            raise _invalid_url("Webhook URL host could not be resolved") from exc
+    else:
+        addresses = [str(literal)]
+    if not addresses:
+        raise _invalid_url("Webhook URL host could not be resolved")
+    validated: list[str] = []
+    for raw_address in addresses:
+        try:
+            address = ipaddress.ip_address(raw_address)
+        except ValueError as exc:
+            raise _invalid_url("Webhook URL host resolved to an invalid address") from exc
+        if not settings.webhook_allow_private_networks and _is_blocked_address(address):
+            raise _invalid_url("Webhook URL must not resolve to private or reserved addresses")
+        validated.append(str(address))
+    pinned = validated[0]
+    pinned_host = f"[{pinned}]" if ":" in pinned else pinned
+    explicit_port = f":{parsed.port}" if parsed.port is not None else ""
+    connect_url = urlunsplit(
+        (
+            parsed.scheme,
+            f"{pinned_host}{explicit_port}",
+            parsed.path or "/",
+            parsed.query,
+            "",
+        )
+    )
+    return WebhookTarget(
+        original_url=candidate,
+        connect_url=connect_url,
+        hostname=hostname,
+        host_header=parsed.netloc,
+        scheme=parsed.scheme,
+        ip=pinned,
+    )
+
+
+async def validate_webhook_url_async(url: str) -> str:
+    """Validate URL syntax and DNS answers (blocking private/rebound targets)."""
+    target = await resolve_webhook_target(url)
+    return target.original_url
 
 
 def _generate_secret() -> str:
@@ -106,7 +194,7 @@ async def create_webhook_endpoint(
     *,
     ip_address: str | None = None,
 ) -> tuple[WebhookEndpoint, str]:
-    url = validate_webhook_url(data.url)
+    url = await validate_webhook_url_async(data.url)
     secret = _generate_secret()
     events = _sorted_events(data.events)
     record = WebhookEndpoint(
@@ -155,7 +243,7 @@ async def update_webhook_endpoint(
         record.name = data.name
         changed.append("name")
     if data.url is not None:
-        url = validate_webhook_url(data.url)
+        url = await validate_webhook_url_async(data.url)
         if url != record.url:
             record.url = url
             changed.append("url")
@@ -341,8 +429,19 @@ async def deliver_webhook(message: OutboxMessage) -> str:
     }
     timeout = get_settings().webhook_timeout_seconds
     try:
+        pinned = await resolve_webhook_target(url)
+    except AppError as exc:
+        raise WebhookDeliveryError(f"webhook target rejected: {exc.code}") from exc
+    delivery_headers = {**headers, "Host": pinned.host_header}
+    extensions = {"sni_hostname": pinned.hostname} if pinned.scheme == "https" else None
+    try:
         async with _build_http_client(timeout) as client:
-            response = await client.post(url, content=body, headers=headers)
+            response = await client.post(
+                pinned.connect_url,
+                content=body,
+                headers=delivery_headers,
+                extensions=extensions,
+            )
     except httpx.HTTPError as exc:
         raise WebhookDeliveryError(f"webhook request failed: {exc}") from exc
     if not 200 <= response.status_code < 300:

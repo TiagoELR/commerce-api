@@ -88,9 +88,19 @@ async def old_endpoint() -> OldSchema: ...
 - Paginação usa o envelope `{items,total,limit,offset}` (`app/schemas/common.py`).
 - Idempotência: `Idempotency-Key` no checkout; webhooks deduplicados por
   `(provider, event_id)`.
-- Autenticação de usuário/sessão: `Authorization: Bearer <access>`; refresh
-  tokens opacos; endpoints admin exigem papel `admin` e, com
-  `ADMIN_MFA_REQUIRED=true`, MFA TOTP ativo.
+- Autenticação de usuário/sessão: `Authorization: Bearer <access>`; access
+  tokens são JWT com `kid` obrigatório (rotação de chaves) e claim `sv` ligada
+  a `users.session_version` (troca/reset de senha revoga access tokens na hora,
+  `401 TOKEN_REVOKED`); refresh tokens opacos; endpoints admin exigem papel
+  `admin` e, com `ADMIN_MFA_REQUIRED=true`, MFA TOTP ativo. MFA: `mfa/setup`
+  exige `{password}` e, em reenroll com MFA ativo, `{code}` atual; códigos TOTP
+  são de uso único (anti-replay por time-step).
+- Limites transversais: corpo HTTP máximo `MAX_REQUEST_BODY_BYTES` (padrão 1
+  MiB, `413 REQUEST_BODY_TOO_LARGE`), rate limits por IP/usuário/API key com
+  contador atômico no Redis e lockout por conta no login; todos os erros
+  seguem RFC 9457 com `request_id` e headers de segurança ASGI.
+- Tokens de verificação/reset são de uso único atômico (`FOR UPDATE`); novo
+  pedido de reset invalida tokens pendentes anteriores.
 - Autenticação programática B2B: header `X-API-Key` aceito apenas nos endpoints
   selecionados de carrinho, endereços, pedidos e descoberta de pagamentos
   (detalhes abaixo). Endpoints admin, de perfil/senha/MFA, de gestão de chaves e
@@ -161,7 +171,11 @@ async def old_endpoint() -> OldSchema: ...
 - **Validação de URL**: somente `http`/`https`, sem credenciais/whitespace,
   host obrigatório e porta válida; em produção exige HTTPS. Por padrão rejeita
   `localhost`, loopback, IPs privados/link-local/reservados/multicast
-  (`400 INVALID_WEBHOOK_URL`) para mitigar SSRF; `WEBHOOK_ALLOW_PRIVATE_NETWORKS=true`
+  (`400 INVALID_WEBHOOK_URL`) para mitigar SSRF; o hostname é resolvido via DNS
+  no cadastro/edição e **revalidado a cada entrega** (bloqueia DNS rebinding se
+  qualquer resposta for privada), com fallback de erro DNS → `INVALID_WEBHOOK_URL`
+  e a entrega falha/reagenda como `webhook target rejected`; a conexão é
+  fixada no IP validado preservando `Host` e SNI/certificado. `WEBHOOK_ALLOW_PRIVATE_NETWORKS=true`
   existe apenas para testes/locais. O worker não segue redirects.
 - **Eventos**: `order.created`, `order.paid`, `order.cancelled`,
   `order.shipped`, `order.delivered`, `order.refunded`, `payment.succeeded`,

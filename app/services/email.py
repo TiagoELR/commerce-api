@@ -64,7 +64,8 @@ def _send_smtp(message: EmailMessage) -> None:
 async def send_email(to: str, subject: str, body: str) -> None:
     settings = get_settings()
     if settings.email_backend == "console":
-        logger.info("email_console_backend", to=to, subject=subject, body=body)
+        # Never log the body: verification/reset e-mails contain bearer links.
+        logger.info("email_console_backend", to=to, subject=subject, body_length=len(body))
         return
     breaker = get_smtp_breaker(settings)
     if not breaker.allow():

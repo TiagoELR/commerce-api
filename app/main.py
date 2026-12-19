@@ -22,7 +22,11 @@ from app.core.deprecation import DeprecationHeadersMiddleware, validate_deprecat
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging
 from app.core.metrics import register_db_pool_metrics, set_api_info
-from app.core.middleware import RequestContextMiddleware, SecurityHeadersMiddleware
+from app.core.middleware import (
+    BodySizeLimitMiddleware,
+    RequestContextMiddleware,
+    SecurityHeadersMiddleware,
+)
 from app.core.observability import configure_observability, shutdown_observability
 from app.core.redis import close_redis, init_redis
 from app.db.session import dispose_engine, engine
@@ -69,6 +73,13 @@ def create_app() -> FastAPI:
         swagger_ui_parameters={"persistAuthorization": True},
     )
 
+    # Starlette applies middleware in reverse registration order: the last
+    # registered wraps outermost. RequestContext stays outermost so every
+    # response (including early 413/429/5xx) carries X-Request-ID and is logged.
+    app.add_middleware(DeprecationHeadersMiddleware)
+    app.add_middleware(BodySizeLimitMiddleware, max_body_bytes=settings.max_request_body_bytes)
+    app.add_middleware(SecurityHeadersMiddleware)
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.allowed_hosts)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,
@@ -84,11 +95,7 @@ def create_app() -> FastAPI:
         expose_headers=["X-Request-ID", "Deprecation", "Sunset", "Link"],
         max_age=600,
     )
-    app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.allowed_hosts)
-    app.add_middleware(SecurityHeadersMiddleware)
     app.add_middleware(RequestContextMiddleware)
-
-    app.add_middleware(DeprecationHeadersMiddleware)
     register_exception_handlers(app)
     app.include_router(health_router)
     app.include_router(api_router, prefix=settings.api_v1_prefix)

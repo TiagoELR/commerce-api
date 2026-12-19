@@ -6,6 +6,36 @@ exigem `/api/v2`).
 
 ## [Unreleased]
 
+### Correções de prontidão (Fase 2)
+
+- JWT: header `kid` passou a ser obrigatório e conhecido no keyring (sem
+  fallback para `SECRET_KEY`); access tokens incluem claim `sv` comparada a
+  `users.session_version` (migração `d4a7c2e9b6f1`), então troca/reset/exclusão
+  de conta revogam access tokens imediatamente (`401 TOKEN_REVOKED`). Tokens
+  de reset/verificação usam `SELECT ... FOR UPDATE` e novo pedido de reset
+  invalida tokens pendentes anteriores.
+- Rate limit atômico (`INCR`+`EXPIRE`+`TTL` via Lua; fallback `MULTI/EXEC` em
+  emuladores) e lockout por conta no login (`LOGIN_MAX_FAILED_ATTEMPTS`/
+  `LOGIN_LOCKOUT_SECONDS`, chave Redis com hash SHA-256 do e-mail normalizado,
+  fail-closed, neutral em contas inexistentes, reset no login bem-sucedido).
+- MFA: `POST /auth/mfa/setup` exige senha e, em reenroll com MFA ativo, código
+  TOTP atual; códigos TOTP são de uso único (`users.mfa_last_used_step`
+  atualizado atomicamente, anti-replay).
+- SSRF de webhooks: hostname resolvido via DNS no cadastro/edição e revalidado
+  a cada entrega (bloqueia rebinding com qualquer resposta privada), conexão
+  fixada no IP validado preservando `Host` e SNI/certificado; erro DNS retorna
+  `400 INVALID_WEBHOOK_URL` (ou falha de entrega `webhook target rejected`).
+- Middlewares ASGI puros: `X-Request-ID` correlacionado/logado e devolvido em
+  todas as respostas (inclusive 413/429/5xx), headers de segurança e limite de
+  corpo `MAX_REQUEST_BODY_BYTES` (padrão 1 MiB, `413
+  REQUEST_BODY_TOO_LARGE` em `application/problem+json`, cobre `Content-Length`
+  e streaming/chunked).
+- Redação de dados sensíveis em logs structlog (senhas, tokens, Bearer,
+  segredos `whsec_`/`cmk_`, links com `token=`), backend de e-mail console sem
+  corpo/link e `integrity_error` logando apenas tipo/constraint/sqlstate.
+- ConfigMap com novas variáveis, snapshot OpenAPI e documentação (`SECURITY`,
+  `ERRORS`, `API_GOVERNANCE`, ADR 0003) atualizados.
+
 ### Correções de prontidão (Fase 1)
 
 - Configuração fail-closed em `production` **e** `staging`: `SECRET_KEY` e
@@ -72,7 +102,7 @@ exigem `/api/v2`).
   (auth/MFA/checkout) falham fechado com 503 `RATE_LIMIT_UNAVAILABLE` e
   `Retry-After: 1` quando o Redis está indisponível.
 - Rotação de chaves JWT com `JWT_KEYS`/`JWT_ACTIVE_KID` e header `kid`;
-  tokens antigos sem `kid` continuam válidos com `SECRET_KEY`.
+  tokens sem `kid` são rejeitados (`401 INVALID_TOKEN`).
 - MFA TOTP (RFC 6238) com setup/habilitação/desabilitação; login com `otp` e
   `ADMIN_MFA_REQUIRED` bloqueando admins sem MFA (`403 MFA_REQUIRED`).
 - Captcha opcional (Cloudflare Turnstile/hCaptcha) em cadastro e login.

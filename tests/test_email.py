@@ -66,9 +66,10 @@ async def test_console_backend_logs_verification_link(email_env, monkeypatch) ->
     assert len(captured) == 1
     assert captured[0]["event"] == "email_console_backend"
     assert captured[0]["to"] == "buyer@example.com"
-    assert "https://shop.example.com/verify-email?token=a%2Fb%2Bc%3Dd%26e" in str(
-        captured[0]["body"]
-    )
+    assert "body" not in captured[0]
+    assert captured[0]["body_length"] > 0
+    assert token not in str(captured[0])
+    assert "https://shop.example.com" not in str(captured[0])
 
 
 async def test_console_backend_logs_password_reset_link(email_env, monkeypatch) -> None:
@@ -85,9 +86,9 @@ async def test_console_backend_logs_password_reset_link(email_env, monkeypatch) 
     await send_password_reset_email("buyer@example.com", "reset/token+1")
 
     assert captured[0]["subject"] == "Recuperação de senha"
-    assert "https://shop.example.com/reset-password?token=reset%2Ftoken%2B1" in str(
-        captured[0]["body"]
-    )
+    assert "body" not in captured[0]
+    assert "reset/token+1" not in str(captured[0])
+    assert "reset%2Ftoken%2B1" not in str(captured[0])
 
 
 async def test_smtp_backend_uses_starttls_and_login(email_env, monkeypatch) -> None:

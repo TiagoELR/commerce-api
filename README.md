@@ -15,7 +15,7 @@ webhooks idempotentes.
 | Dados | PostgreSQL 16 + SQLAlchemy 2 (async) + asyncpg (PgBouncer em produção) |
 | Migrações | Alembic |
 | Cache/rate limit | Redis 7 |
-| Auth | Argon2id, JWT HS256/HS512 com `kid`/`JWT_KEYS`, refresh tokens opacos com hash SHA-256, API keys B2B com escopos (`X-API-Key`), MFA TOTP (RFC 6238), captcha opcional (Turnstile/hCaptcha) |
+| Auth | Argon2id, JWT HS256/HS512 com `kid` obrigatório/`JWT_KEYS` e revogação por `session_version`, refresh tokens opacos com hash SHA-256, API keys B2B com escopos (`X-API-Key`), MFA TOTP (RFC 6238, anti-replay), captcha opcional (Turnstile/hCaptcha), lockout por conta |
 | Observabilidade | structlog (JSON + trace_id), Prometheus (HTTP/negócio/pool/SLO), OpenTelemetry (OTLP), Sentry opcional, Grafana/Loki/Tempo/Alertmanager |
 | Stack local completa | ingress-nginx, metrics-server, Prometheus, Alertmanager, Grafana, kube-state-metrics, OTel Collector, Tempo, Loki, Promtail, Mailpit |
 | Assincronia | Outbox transacional + worker com retry/backoff + DLQ administrativa + CronJob de retenção |
@@ -107,10 +107,15 @@ make test        # ou: uv run pytest -q
 make cov         # cobertura com gate de 70%
 ```
 
-Cobertura atual (265 testes, ~97% de cobertura de branches): fluxo de
+Cobertura atual (284 testes, ~97% de cobertura de branches): fluxo de
 cadastro/verificação/reenvio/login, rotação e reuso de refresh, rotação de
-chaves JWT (`kid`), logout com denylist, reset de senha, perfil, MFA
-TOTP/setup/login/disable e exigência para admin, captcha, API keys B2B (hash
+chaves JWT (`kid` obrigatório, rejeição sem `kid`), revogação de access tokens
+por `session_version`, logout com denylist, reset de senha (tokens pendentes
+invalidados e consumo atômico/concorrente), perfil, MFA TOTP/setup/login/
+disable, anti-replay, reenroll com senha + código e exigência para admin,
+captcha, lockout por conta e fail-closed, middlewares ASGI (request ID,
+headers de segurança, limite de corpo 413 declarado/chunked), redação de logs e
+e-mail console sem corpo, API keys B2B (hash
 SHA-256, exibição única, escopos, expiração, rotação, revogação, isolamento por
 usuário, auditoria e rate limit por hash), exclusão/anonimização LGPD, RBAC,
 auditoria administrativa, CRUD de catálogo/cupons, endereços, carrinho, checkout
@@ -127,7 +132,8 @@ snapshot OpenAPI, CLI administrativa, worker do outbox, dead-letter retry e
 payloads inválidos no outbox, reembolsos totais/parciais com auditoria/eventos/
 métricas e reconciliação por webhook, e adapter Stripe (contrato HTTP,
 assinatura `Stripe-Signature`, normalização de eventos, opções do registry e
-fluxo e2e checkout → webhook → reembolso).
+fluxo e2e checkout → webhook → reembolso), webhooks com DNS pin/Host/SNI e
+proteção contra rebinding.
 
 ## Testes de carga
 
@@ -293,22 +299,31 @@ e reconciliação de webhooks em [`docs/PAYMENTS.md`](docs/PAYMENTS.md).
   `Stripe-Signature`. Reembolsos totais/parciais passam pelo endpoint admin,
   são idempotentes, auditados e geram eventos/payloads consistentes.
 - **Rate limit e falha controlada**: throttle geral/webhooks e denylist falham
-  abertos; login/cadastro/recuperação/MFA/checkout/API keys falham fechados
-  (`503 RATE_LIMIT_UNAVAILABLE`) se o Redis cair. Checkout é limitado por
-  usuário/API key e cada chave B2B tem limite próprio pelo hash; o Postgres
-  permanece dependência dura.
+  abertos; login/cadastro/recuperação/MFA/checkout/API keys/lockout por conta
+  falham fechados (`503 RATE_LIMIT_UNAVAILABLE`) se o Redis cair. Contadores
+  são atômicos no Redis, o checkout é limitado por usuário/API key, cada chave
+  B2B tem limite próprio pelo hash e o login bloqueia a conta após falhas
+  repetidas (`429 RATE_LIMITED`); o Postgres permanece dependência dura.
+- **Limites e cabeçalhos de borda**: middlewares ASGI puros aplicam
+  `X-Request-ID`, headers de segurança/CSP/HSTS e corpo máximo
+  (`MAX_REQUEST_BODY_BYTES`, `413 REQUEST_BODY_TOO_LARGE`, inclusive em
+  streaming). Logs e e-mails de console passam por redação de segredos/tokens.
 - **API keys B2B**: hash SHA-256 persistido, segredo exibido uma vez, escopos
   por endpoint, expiração obrigatória, rotação/revogação auditadas e aceitação
   de `X-API-Key` apenas em endpoints selecionados; gestão e admin exigem JWT.
 - **Webhooks de saída assinados**: eventos de pedido/pagamento enfileirados no
   outbox na transação de origem, entrega HTTP com HMAC-SHA256 sobre
   `timestamp.corpo`, timeout, retry/backoff, dead-letter e replay admin; URLs
-  privadas bloqueadas por padrão (SSRF) e segredo exibido só na criação/rotação.
+  privadas bloqueadas por padrão (SSRF) com resolução DNS + pin de IP
+  preservando `Host`/SNI (proteção contra rebinding, revalidada a cada entrega)
+  e segredo exibido só na criação/rotação.
 - **Rotação de chaves JWT**: `JWT_KEYS`/`JWT_ACTIVE_KID` assinam com `kid` e
-  aceitam chaves antigas durante a janela de rotação.
-- **MFA/captcha/auditoria**: TOTP sem dependências extras; admins podem exigir
-  MFA (`ADMIN_MFA_REQUIRED`); mutações administrativas, DLQ e exclusão de conta
-  vão para `audit_logs`.
+  aceitam chaves antigas durante a janela de rotação; tokens sem `kid` são
+  rejeitados e `session_version` revoga access tokens em troca/reset de senha.
+- **MFA/captcha/auditoria**: TOTP sem dependências extras e de uso único
+  (anti-replay), setup/reenroll exigem senha (e código atual no reenroll);
+  admins podem exigir MFA (`ADMIN_MFA_REQUIRED`); mutações administrativas, DLQ
+  e exclusão de conta vão para `audit_logs`.
 - **Efeitos assíncronos confiáveis**: e-mails são gravados no outbox na mesma
   transação do cadastro/reset e entregues por um worker com retry exponencial,
   dead-letter administrável e `FOR UPDATE SKIP LOCKED` (várias réplicas sem

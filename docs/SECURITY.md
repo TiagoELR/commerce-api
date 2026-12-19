@@ -8,30 +8,43 @@
 - Comparação de senha usa hash dummy quando o e-mail não existe, equalizando o
   tempo de resposta e reduzindo enumeração de contas.
 - Reset e verificação usam tokens opacos de 32 bytes; apenas o SHA-256 é
-  persistido, com uso único e expiração.
+  persistido, com uso único atômico (`SELECT ... FOR UPDATE`) e expiração.
 - `resend-verification` é público e responde 202 de forma neutra para contas
   inexistentes, já verificadas ou inativas; reenvios invalidam tokens de
   verificação pendentes anteriores.
+- `forgot-password` também invalida tokens de reset pendentes anteriores; o
+  consumo de token de reset/verificação é serializado e só uma requisição
+  concorrente vence.
 
 ## Tokens
 
 | Token | Formato | TTL | Revogação |
 |---|---|---|---|
-| Access | JWT HS256/HS512 com `kid` | 15 min | denylist por `jti` no Redis |
+| Access | JWT HS256/HS512 com `kid` e `sv` | 15 min | denylist por `jti` no Redis + `session_version` |
 | Refresh | opaco (48 bytes) | 30 dias | hash no Postgres, rotação por família |
-| Verificação | opaco | 24 h | uso único |
-| Reset | opaco | 30 min | uso único + revoga sessões |
+| Verificação | opaco | 24 h | uso único atômico |
+| Reset | opaco | 30 min | uso único atômico + revoga sessões |
 
 - Rotação de refresh com **reuse detection**: reutilização revoga a família.
 - Logout revoga a família e denylista o access até expirar.
-- Troca/reset de senha revoga todos os refresh tokens.
-- JWT valida algoritmo, `iss`, `aud`, `exp`, `iat`, `sub`, `jti` e `type`.
+- Troca/reset de senha revoga todos os refresh tokens, incrementa
+  `users.session_version` (invalidando imediatamente todos os access tokens
+  via claim `sv`) e invalida reset tokens pendentes. API keys continuam sendo
+  consultadas no banco a cada requisição, então revogação é imediata.
+- JWT valida algoritmo, `iss`, `aud`, `exp`, `iat`, `sub`, `jti`, `type` e
+  `sv`; `kid` é obrigatório.
 - **Rotação de chaves**: `JWT_KEYS` (`{"kid":"secret"}`) + `JWT_ACTIVE_KID`
   assinam novos tokens com header `kid`; chaves antigas continuam aceitas para
-  verificação. Tokens legados sem `kid` usam `SECRET_KEY`. Em produção todas as
-  chaves exigem ≥ 32 caracteres. Procedimento: adicionar chave nova, trocar
+  verificação. Tokens sem `kid` são rejeitados. Em produção todas as chaves
+  exigem ≥ 32 caracteres. Procedimento: adicionar chave nova, trocar
   `JWT_ACTIVE_KID`, aguardar expiração dos tokens, remover chave antiga; em
   vazamento, remova a chave comprometida imediatamente.
+- Lockout por conta no login: e-mail normalizado (hash SHA-256 na chave Redis)
+  acumula falhas de senha/MFA; ao atingir `LOGIN_MAX_FAILED_ATTEMPTS` (padrão
+  5) na janela `LOGIN_LOCKOUT_SECONDS` (padrão 900 s) novas tentativas recebem
+  `429 RATE_LIMITED` com `Retry-After`, exista ou não a conta. Login bem-sucedido
+  zera o contador; Redis indisponível falha fechado (`503
+  RATE_LIMIT_UNAVAILABLE`).
 
 ## Guardrails de configuração (staging e produção)
 
@@ -75,8 +88,11 @@
 - Validação de URL bloqueia esquemas fora de `http`/`https`, credenciais na
   URL, `localhost` e IPs privados/loopback/link-local/reservados/multicast por
   padrão (mitigação de SSRF); `WEBHOOK_ALLOW_PRIVATE_NETWORKS=true` é apenas
-  para local/teste e HTTPS é obrigatório em produção. O worker não segue
-  redirects; restrinja também os CIDRs de egress no cluster.
+  para local/teste e HTTPS é obrigatório em produção. O hostname é resolvido no
+  cadastro/edição e **novamente a cada entrega**, bloqueando se qualquer
+  resposta DNS cair em faixa privada (DNS rebinding), e a conexão é fixada no
+  IP validado preservando `Host` e SNI/certificado originais. O worker não
+  segue redirects; restrinja também os CIDRs de egress no cluster.
 - Entrega assinada com HMAC-SHA256 em tempo constante no consumidor:
   `sha256=HMAC(secret, "<timestamp>.<raw body>")` nos headers
   `X-Webhook-Id/Event/Timestamp/Signature`; timeout configurável, retry com
@@ -87,9 +103,12 @@
 ## MFA, captcha e auditoria
 
 - MFA TOTP (RFC 6238, 6 dígitos, 30 s, janela ±1) por usuário:
-  `POST /auth/mfa/setup` (gera segredo + `otpauth://`), `/auth/mfa/enable`
-  (confirma código) e `/auth/mfa/disable` (exige senha + código). Login exige
-  `otp` com MFA ativo (`401 INVALID_MFA_CODE`).
+  `POST /auth/mfa/setup` exige `{password}` e, com MFA já ativo, `{code}` atual
+  (impede desativar/trocar MFA apenas com access token); `/auth/mfa/enable`
+  confirma o novo código e `/auth/mfa/disable` exige senha + código. Login exige
+  `otp` com MFA ativo (`401 INVALID_MFA_CODE`). Todo código válido é consumido
+  uma única vez: `users.mfa_last_used_step` é atualizado atomicamente e códigos
+  do mesmo time-step (ou anteriores) são rejeitados (anti-replay).
 - `ADMIN_MFA_REQUIRED=true` (staging/produção) bloqueia endpoints admin de
   usuários sem MFA (`403 MFA_REQUIRED`).
 - Captcha opcional em cadastro/login (`CAPTCHA_PROVIDER=turnstile|hcaptcha`,
@@ -106,22 +125,33 @@
 - `TrustedHostMiddleware` com hosts explícitos em produção.
 - Headers: `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`,
   `Content-Security-Policy`, `Cache-Control: no-store` e HSTS em produção.
-- Rate limit Redis: geral 300/60s por IP (fail-open), login 10/60s, cadastro
-  5/300s, recuperação 5/300s, refresh 30/60s, MFA 10/60s por usuário, checkout
-  20/60s por usuário/API key, API keys 120/60s por hash de chave, webhooks
-  120/60s por IP. Rotas sensíveis (auth/MFA/checkout/API key) **falham
-  fechadas** quando o Redis está indisponível (`503 RATE_LIMIT_UNAVAILABLE` +
-  `Retry-After: 1`); webhooks e throttle geral falham abertos (o banco deduplica
-  eventos de pagamento). Atrás do ingress,
+  Request ID, headers de segurança e limite de corpo são middlewares ASGI puros
+  (sem `BaseHTTPMiddleware`), preservando contextvars e streaming.
+- Corpo de requisição limitado a `MAX_REQUEST_BODY_BYTES` (padrão 1 MiB),
+  validado por `Content-Length` e durante corpos chunked/streamed; excessos
+  retornam `413 REQUEST_BODY_TOO_LARGE` em `application/problem+json`.
+- Rate limit Redis atômico (script Lua `INCR`+`EXPIRE`+`TTL`; fallback
+  `MULTI/EXEC` em emuladores): geral 300/60s por IP (fail-open), login 10/60s,
+  cadastro 5/300s, recuperação 5/300s, refresh 30/60s, MFA 10/60s por usuário,
+  checkout 20/60s por usuário/API key, API keys 120/60s por hash de chave,
+  webhooks 120/60s por IP, além do lockout por conta descrito em Tokens. Rotas
+  sensíveis (auth/MFA/checkout/API key/lockout) **falham fechadas** quando o
+  Redis está indisponível (`503 RATE_LIMIT_UNAVAILABLE` + `Retry-After: 1`);
+  webhooks e throttle geral falham abertos (o banco deduplica eventos de
+  pagamento). Atrás do ingress,
   `FORWARDED_ALLOW_IPS` lista apenas faixas privadas/confiáveis do proxy
   (padrão do base: `10.0.0.0/8,172.16.0.0/12,192.168.0.0/16`; overlay local
   usa `"*"`); nunca use `*` em produção.
 - Testes de carga usam `X-Forwarded-For` com IPs sintéticos da faixa RFC 2544
   apenas em ambientes locais/staging com proxy confiável; isso não desativa o
   rate limit e não deve ser replicado em produção ([LOAD_TESTING.md](LOAD_TESTING.md)).
-- Payloads limitados por Pydantic (`max_length`, faixas numéricas) e timeout de
-  proxy no ingress.
+- Payloads limitados por Pydantic (`max_length`, faixas numéricas), limite
+  global de corpo HTTP e timeout de proxy no ingress.
 - Erros não expõem stack trace; respostas seguem RFC 9457 com `request_id`.
+- Logs estruturados passam por processor de redação (senhas, tokens, headers de
+  autorização, segredos `whsec_`/`cmk_`, links com `token=`) e o backend de
+  e-mail em console registra apenas metadados/tamanho do corpo; violações de
+  integridade logam apenas tipo/constraint/sqlstate, sem valores da linha.
 
 ## Autorização
 
@@ -173,7 +203,8 @@
 
 - Colete o mínimo: e-mail, nome, endereço de entrega.
 - Endereços são copiados para o pedido como snapshot imutável.
-- Logs não registram senhas, tokens ou corpos de requisição autenticada.
+- Logs não registram senhas, tokens, corpos de e-mail com links ou valores de
+  linhas em erros de integridade; há redação defensiva no pipeline structlog.
 - **Exclusão/anonimização** via `DELETE /api/v1/users/me` (senha obrigatória):
   e-mail vira `deleted+<id>@deleted.invalid`, nome é anonimizado, senha e MFA
   são invalidados, endereços/carrinho/tokens/webhook endpoints são removidos e
