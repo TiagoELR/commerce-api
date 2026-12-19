@@ -89,6 +89,12 @@ class OutboxRepository(BaseRepository[OutboxMessage]):
             message.available_at = datetime.now(UTC) + timedelta(seconds=retry_delay_seconds)
         await self.session.commit()
 
+    async def status_counts(self) -> dict[str, int]:
+        """Return the number of messages per status for backlog metrics."""
+        stmt = select(OutboxMessage.status, func.count()).group_by(OutboxMessage.status)
+        rows = (await self.session.execute(stmt)).all()
+        return {str(status): int(count) for status, count in rows}
+
     async def list_failed(self, *, limit: int, offset: int) -> tuple[list[OutboxMessage], int]:
         stmt = select(OutboxMessage).where(OutboxMessage.status == FAILED)
         rows = list(

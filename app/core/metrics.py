@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from prometheus_client import REGISTRY, Counter, Histogram, Info
+from prometheus_client import REGISTRY, Counter, Gauge, Histogram, Info
 from prometheus_client.metrics_core import GaugeMetricFamily
 
 API_INFO = Info("commerce_api", "API build information")
@@ -44,6 +44,22 @@ OUTBOX_MESSAGES = Counter(
     "commerce_outbox_messages_total",
     "Outbox delivery outcomes",
     ["topic", "result"],
+)
+OUTBOX_BACKLOG = Gauge(
+    "commerce_outbox_backlog",
+    "Outbox messages by status after a dispatch cycle",
+    ["status"],
+)
+WEBHOOK_DELIVERIES = Counter(
+    "commerce_webhook_deliveries_total",
+    "Outgoing webhook delivery attempts by event and outcome",
+    ["event", "result"],
+)
+WEBHOOK_DELIVERY_DURATION = Histogram(
+    "commerce_webhook_delivery_duration_seconds",
+    "Outgoing webhook delivery attempt duration",
+    ["event"],
+    buckets=(0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0),
 )
 
 

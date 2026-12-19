@@ -44,7 +44,7 @@ deploy/k8s/platform/ plataforma local completa (ingress-nginx, metrics-server,
 deploy/k8s/backup/ pgBackRest (config, CronJobs, overlay POSIX local e S3)
 deploy/gitops/  AppProject + Applications (staging/produção) do Argo CD
 deploy/k8s/examples/ exemplos External Secrets, cert-manager, Kyverno, CloudNativePG, Alertmanager e PgBouncer
-deploy/observability/ regras Prometheus/SLO + dashboard Grafana (13 painéis)
+deploy/observability/ regras Prometheus/SLO + dashboard Grafana (17 painéis)
 deploy/postgres/ imagem local postgres:16 + pgBackRest
 scripts/        bootstrap do cluster local, seed de carga, dump OpenAPI, regras e drills de restore
 load/           cenários k6 e wrapper Docker (lib, login, checkout, webhooks, smoke)
@@ -106,7 +106,7 @@ make test        # ou: uv run pytest -q
 make cov         # cobertura com gate de 70%
 ```
 
-Cobertura atual (200 testes, ~97% de cobertura de branches): fluxo de
+Cobertura atual (203 testes, ~97% de cobertura de branches): fluxo de
 cadastro/verificação/reenvio/login, rotação e reuso de refresh, rotação de
 chaves JWT (`kid`), logout com denylist, reset de senha, perfil, MFA
 TOTP/setup/login/disable e exigência para admin, captcha, API keys B2B (hash

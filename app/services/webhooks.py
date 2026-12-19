@@ -296,8 +296,12 @@ async def _load_delivery_target(endpoint_id: str) -> tuple[str, str] | None:
         return endpoint.url, endpoint.secret
 
 
-async def deliver_webhook(message: OutboxMessage) -> None:
-    """Deliver one signed webhook message; raises on retryable failures."""
+async def deliver_webhook(message: OutboxMessage) -> str:
+    """Deliver one signed webhook message.
+
+    Returns ``"sent"`` on success or ``"skipped"`` when the endpoint is no
+    longer active; raises on retryable failures.
+    """
     payload = message.payload or {}
     endpoint_id = str(payload.get("endpoint_id", ""))
     event = str(payload.get("event", ""))
@@ -313,7 +317,7 @@ async def deliver_webhook(message: OutboxMessage) -> None:
             endpoint_id=endpoint_id,
             reason="endpoint_inactive_or_missing",
         )
-        return
+        return "skipped"
     url, secret = target
 
     envelope = {
@@ -343,3 +347,4 @@ async def deliver_webhook(message: OutboxMessage) -> None:
         raise WebhookDeliveryError(f"webhook request failed: {exc}") from exc
     if not 200 <= response.status_code < 300:
         raise WebhookDeliveryError(f"webhook endpoint returned HTTP {response.status_code}")
+    return "sent"

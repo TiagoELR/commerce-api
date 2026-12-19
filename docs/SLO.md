@@ -8,6 +8,7 @@
 | Latência de leitura | p95 de `http_request_duration_seconds` | **≤ 500 ms** | 30 dias rolantes | `http_request_duration_seconds_bucket` |
 | Checkout (meta operacional) | p95 de checkout quente + taxa de sucesso | ≤ 800 ms e ≥ 98% de sucesso | 7 dias | `commerce_checkout_attempts_total`, histograma HTTP |
 | Entrega de outbox | Mensagens `failed` (dead-letter) por 15 min | **0** | contínuo | `commerce_outbox_messages_total{result="failed"}` |
+| Entrega de webhooks de saída | Mensagens `failed` (dead-letter) e p95 da duração da entrega | **0** falhas e p95 ≤ 5 s | 7 dias | `commerce_webhook_deliveries_total{result="failed"}`, `commerce_webhook_delivery_duration_seconds_bucket` |
 | Webhooks de pagamento | Rejeições por assinatura/parse/erro de provedor | **0** sustentado por 5 min | contínuo | `commerce_payment_webhooks_total{result=~"..."}` |
 
 O erro aceitável de disponibilidade é **0,1%** (43,2 min de indisponibilidade

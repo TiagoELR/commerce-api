@@ -47,6 +47,15 @@ exigem `/api/v2`).
 
 ### Operação e resiliência
 
+- Observabilidade de webhooks de saída: métricas
+  `commerce_webhook_deliveries_total{event,result}` (`sent`, `skipped`,
+  `retry`, `failed`), histograma
+  `commerce_webhook_delivery_duration_seconds{event}` e gauge
+  `commerce_outbox_backlog{status}` atualizado ao fim de cada ciclo do worker.
+  Novos alertas `CommerceApiWebhookDeliveryFailures`,
+  `CommerceApiWebhookDeliveryLatency` e `CommerceApiOutboxBacklog`, com
+  runbooks dedicados, e dashboard com 17 painéis (entregas por evento, latência,
+  backlog e taxa de falha).
 - Headers automáticos de depreciação (`Deprecation`, `Sunset` e `Link`) via
   middleware baseado em metadados de rota (`@deprecated_route`,
   `app/core/deprecation.py`), aplicados também em respostas de erro RFC 9457,
@@ -64,7 +73,7 @@ exigem `/api/v2`).
 - Snapshot OpenAPI versionado (`docs/openapi.json`, `make openapi`) e gate de
   quebra de contrato com `oasdiff` em PRs.
 - Regras Prometheus com SLO multi-janela (burn rate), `runbook_url` em todos os
-  alertas e renderização local verificada no CI; dashboard Grafana com 13
+  alertas e renderização local verificada no CI; dashboard Grafana com 17
   painéis; overlay de observabilidade de produção com PVCs/retenção.
 - PgBouncer no overlay de produção; NetworkPolicies liberam 6432.
 - Workflows `restore-drill` (dump/restore semanal) e `load-smoke` (k6 com

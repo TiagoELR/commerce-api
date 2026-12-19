@@ -171,6 +171,43 @@ payload inválido, provedor desconhecido ou erro de provedor.
 5. Para eventos válidos não aplicados, verifique `payment_events` e pedidos em
    `pending_payment`; siga `CommerceApiNoPaidOrders` se necessário.
 
+## CommerceApiWebhookDeliveryFailures
+
+**Significado**: mais de 20% das tentativas de entrega de webhooks de saída
+terminaram em `retry` ou `failed` nos últimos 10 min.
+
+1. Identifique `event`/`result` no painel “Webhook deliveries by event/result”
+   e nos logs `outbox_delivery_failed`.
+2. Causas comuns: endpoint do cliente fora/5xx, DNS/TLS, timeout
+   (`WEBHOOK_TIMEOUT_SECONDS`), bloqueio de egress pela NetworkPolicy ou URL
+   inválida após mudança.
+3. Valide conectividade a partir do cluster e confirme que o destino responde
+   2xx em menos de 5 s.
+4. Se o destino estiver indisponível, o retry com backoff continua; após
+   `WEBHOOK_MAX_ATTEMPTS` a mensagem vira dead-letter e pode ser reenviada em
+   `POST /api/v1/admin/outbox/dead-letters/{id}/retry`.
+5. Se a falha for generalizada e o destino for interno, verifique
+   NetworkPolicy/ingress; se for externa, comunique o cliente e considere
+   pausar o endpoint (`active=false`) para evitar acúmulo.
+
+## CommerceApiWebhookDeliveryLatency
+
+**Significado**: p95 da duração de entrega de webhooks acima de 5 s por 10 min
+(o timeout padrão é 10 s).
+
+1. Veja p50/p95 no painel “Webhook delivery latency” e correlacione com
+   `CommerceApiWebhookDeliveryFailures`.
+2. Endpoints lentos podem estar perto do timeout; se o cliente não conseguir
+   responder em tempo, reduza o volume por evento ou ajuste
+   `WEBHOOK_TIMEOUT_SECONDS` com cautela (o worker fica ocupado durante a
+   chamada).
+3. Verifique saturação de egress/DNS e latência de rede para o destino;
+   compare com o p95 HTTP global.
+4. Se a latência for causada por poucas tentativas presas, reinicie o worker e
+   confirme que `commerce_outbox_backlog{status="processing"}` não cresce.
+5. Se o destino for crônico, desative o endpoint ou reduza os eventos
+   assinados até o cliente corrigir.
+
 ## CommerceApiOutboxDeadLetters
 
 **Significado**: mensagens do outbox esgotaram tentativas (`status=failed`).
@@ -190,6 +227,25 @@ payload inválido, provedor desconhecido ou erro de provedor.
    atrasados) e comunique o suporte; monitore `commerce_outbox_messages_total`.
 5. Em caso de SMTP instável recorrente, valide throttle/timeout e o circuit
    breaker (`CIRCUIT_BREAKER_FAILURE_THRESHOLD`, `CIRCUIT_BREAKER_RECOVERY_SECONDS`).
+
+## CommerceApiOutboxBacklog
+
+**Significado**: `commerce_outbox_backlog{status="pending"}` acima de 50 por
+15 min; o worker não está drenando na mesma taxa de enfileiramento.
+
+1. Confirme que o worker está rodando e sendo scrapeado:
+   `kubectl -n commerce get deploy commerce-worker` e
+   `curl -fsS localhost:9100/metrics | grep commerce_outbox_backlog`.
+2. Compare `pending` com `processing`: `processing` alto e estável sugere
+   mensagens presas (worker travado/visibility timeout); aguarde
+   `OUTBOX_VISIBILITY_TIMEOUT_SECONDS` ou reinicie o worker com rollout.
+3. Verifique logs `worker_batch_failed`/`outbox_delivery_failed`, latência de
+   SMTP/webhooks e `CommerceApiWebhookDeliveryLatency`.
+4. Se o volume for sazonal, escale as réplicas do worker ou reduza
+   `OUTBOX_POLL_SECONDS`; o claim usa `FOR UPDATE SKIP LOCKED`, então múltiplas
+   réplicas são seguras.
+5. Após normalizar, confirme que `pending` volta a cair e que não há `failed`
+   acumulando.
 
 ## CommerceApiMigrationFailed
 

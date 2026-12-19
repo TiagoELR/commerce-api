@@ -181,6 +181,42 @@ groups:
       summary: Outbox messages exhausted retries
       description: Topic={{ $labels.topic }}. Inspect commerce-worker logs and outbox_messages.
       runbook_url: https://github.com/your-org/commerce-api/blob/main/docs/RUNBOOKS.md#commerceapioutboxdeadletters
+  - alert: CommerceApiOutboxBacklog
+    expr: 'sum(commerce_outbox_backlog{job="commerce-worker", status="pending"}) >
+      50
+
+      '
+    for: 15m
+    labels:
+      severity: warning
+    annotations:
+      summary: Outbox backlog above 50 pending messages
+      description: '{{ $value | humanize }} messages are waiting; check worker health
+        and delivery latency.'
+      runbook_url: https://github.com/your-org/commerce-api/blob/main/docs/RUNBOOKS.md#commerceapioutboxbacklog
+  - alert: CommerceApiWebhookDeliveryFailures
+    expr: "sum(rate(commerce_webhook_deliveries_total{\n  job=\"commerce-worker\"\
+      ,\n  result=~\"retry|failed\"\n}[10m]))\n/\nclamp_min(\n  sum(rate(commerce_webhook_deliveries_total{job=\"\
+      commerce-worker\"}[10m])),\n  0.001\n)\n> 0.2\n"
+    for: 10m
+    labels:
+      severity: warning
+    annotations:
+      summary: More than 20% of webhook deliveries are failing
+      description: '{{ $value | humanizePercentage }} of attempts ended in retry or
+        dead-letter over 10m.'
+      runbook_url: https://github.com/your-org/commerce-api/blob/main/docs/RUNBOOKS.md#commerceapiwebhookdeliveryfailures
+  - alert: CommerceApiWebhookDeliveryLatency
+    expr: "histogram_quantile(\n  0.95,\n  sum by (le) (\n    rate(commerce_webhook_delivery_duration_seconds_bucket{\n\
+      \      job=\"commerce-worker\"\n    }[5m])\n  )\n) > 5\n"
+    for: 10m
+    labels:
+      severity: warning
+    annotations:
+      summary: Webhook delivery p95 above 5s
+      description: p95 is {{ $value | humanizeDuration }} over 5m; endpoints may be
+        slow or timing out.
+      runbook_url: https://github.com/your-org/commerce-api/blob/main/docs/RUNBOOKS.md#commerceapiwebhookdeliverylatency
   - alert: CommerceApiMigrationFailed
     expr: 'kube_job_status_failed{job="kube-state-metrics", job_name=~"commerce-api-migrate.*"}
       > 0

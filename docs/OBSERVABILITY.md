@@ -56,11 +56,17 @@ Além das métricas HTTP padrão do `prometheus-fastapi-instrumentator`
 | `commerce_payment_webhooks_total` | Counter | `provider`, `result` |
 | `commerce_auth_requests_total` | Counter | `action` (`register`, `login`, `refresh`), `result` |
 | `commerce_outbox_messages_total` | Counter | `topic`, `result` (`sent`, `retry`, `failed`) |
+| `commerce_outbox_backlog` | Gauge | `status` (`pending`, `processing`, `failed`) |
+| `commerce_webhook_deliveries_total` | Counter | `event`, `result` (`sent`, `skipped`, `retry`, `failed`) |
+| `commerce_webhook_delivery_duration_seconds` | Histogram | `event` |
 
 Evite adicionar labels de alta cardinalidade (IDs, e-mails, números de pedido).
-As métricas do worker (`commerce_outbox_messages_total`) são expostas em
-`:9100/metrics`; para o job `commerce-worker` no Prometheus, crie um scrape
-separado ou use as anotações dos pods.
+As métricas do worker (`commerce_outbox_messages_total`, `commerce_outbox_backlog`,
+`commerce_webhook_deliveries_total` e
+`commerce_webhook_delivery_duration_seconds`) são expostas em `:9100/metrics`;
+para o job `commerce-worker` no Prometheus, crie um scrape separado ou use as
+anotações dos pods. O backlog é recalculado ao fim de cada ciclo de dispatch e
+inclui mensagens `pending`, `processing` e `failed`.
 
 ## Coleta no Kubernetes
 
@@ -164,17 +170,19 @@ Detalhes de fiação:
   - **Disponibilidade/dependências/negócio**: `CommerceApiDown`,
     `High5xxRate`, `LatencyP95High`, `DBPoolSaturated`, `DBPoolOverflow`,
     `CheckoutFailureRate`, `WebhookFailures`, `OutboxDeadLetters`,
+    `OutboxBacklog`, `WebhookDeliveryFailures`, `WebhookDeliveryLatency`,
     `MigrationFailed` (`kube-state-metrics`) e `NoPaidOrders`;
   - todos os alertas incluem `runbook_url` apontando para âncoras de
     [`RUNBOOKS.md`](RUNBOOKS.md).
 - `deploy/observability/prometheus-rules-local.yaml` é derivado do CRD por
   `scripts/render_prometheus_rules.py` (`make observability-rules`) e o CI
   verifica que está atualizado.
-- `deploy/observability/grafana-dashboard.json`: 13 painéis — taxa por status,
-  erro 5xx, latência, checkout, pedidos, pool, webhooks, disponibilidade SLO
-  1h, burn rate 1h, p95 SLO, taxa de falha de checkout, auth por resultado e
-  outbox por tópico/resultado. Importe no Grafana e selecione a datasource
-  Prometheus.
+- `deploy/observability/grafana-dashboard.json`: 17 painéis — taxa por status,
+  erro 5xx, latência, checkout, pedidos, pool, webhooks de pagamento,
+  disponibilidade SLO 1h, burn rate 1h, p95 SLO, taxa de falha de checkout,
+  auth por resultado, outbox por tópico/resultado, entregas de webhooks por
+  evento/resultado, latência de entrega, backlog do outbox e taxa de falha de
+  entrega. Importe no Grafana e selecione a datasource Prometheus.
 - O Alertmanager local envia tudo ao Mailpit; em produção use rotas por
   severidade (crítico para PagerDuty/Slack/e-mail com `repeat_interval` menor)
   conforme `deploy/k8s/examples/alertmanager-production.yaml`, com

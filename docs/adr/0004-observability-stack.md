@@ -20,7 +20,7 @@ espelhar a arquitetura de produção com componentes separados.
 - **Alertas**: `PrometheusRule` com SLOs multi-janela e alertas operacionais,
   cada um com `runbook_url`; renderizado para o Prometheus local via
   `scripts/render_prometheus_rules.py` (verificado no CI).
-- **Dashboards**: `deploy/observability/grafana-dashboard.json` com 13 painéis
+- **Dashboards**: `deploy/observability/grafana-dashboard.json` com 17 painéis
   (HTTP, latência, SLO, checkout, pedidos, pool, webhooks, auth, outbox).
 - **Produção**: overlay `deploy/k8s/platform/overlays/observability-production`
   troca `emptyDir` por PVCs e amplia retenção do Prometheus.
