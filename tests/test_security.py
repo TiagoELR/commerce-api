@@ -278,6 +278,12 @@ async def test_production_app_hides_docs_and_enables_hsts(monkeypatch) -> None:
         docs_enabled=True,
         email_backend="smtp",
         smtp_host="smtp.example.com",
+        email_delivery="outbox",
+        rate_limit_enabled=True,
+        admin_mfa_required=True,
+        payment_provider="stripe",
+        payment_provider_options={"api_key": "sk_test_placeholder"},
+        payment_webhook_secret="w" * 40,
     )
     monkeypatch.setattr("app.main.get_settings", lambda: settings)
     monkeypatch.setattr(middleware_module, "get_settings", lambda: settings)

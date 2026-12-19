@@ -52,9 +52,8 @@ def _config() -> ProviderConfig:
     )
 
 
-def get_payment_provider(name: str | None = None) -> PaymentProvider:
-    settings = get_settings()
-    key = (name or settings.payment_provider).strip().lower()
+def get_provider_spec(name: str) -> ProviderSpec:
+    key = name.strip().lower()
     spec = _REGISTRY.get(key)
     if spec is None:
         available = ", ".join(sorted(_REGISTRY)) or "none"
@@ -63,6 +62,13 @@ def get_payment_provider(name: str | None = None) -> PaymentProvider:
             f"Payment provider '{key}' is not configured (available: {available})",
             status_code=400,
         )
+    return spec
+
+
+def get_payment_provider(name: str | None = None) -> PaymentProvider:
+    settings = get_settings()
+    key = (name or settings.payment_provider).strip().lower()
+    spec = get_provider_spec(key)
     return spec.factory(_config())
 
 

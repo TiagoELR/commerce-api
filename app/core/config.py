@@ -7,6 +7,7 @@ from pydantic import SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 DEFAULT_SECRET = "dev-insecure-secret-key-change-me-000000"  # noqa: S105
+DEFAULT_WEBHOOK_SECRET = "dev-webhook-secret"  # noqa: S105
 
 
 class Settings(BaseSettings):
@@ -81,7 +82,7 @@ class Settings(BaseSettings):
     allowed_hosts: list[str] = ["*"]
 
     payment_provider: str = "fake"
-    payment_webhook_secret: SecretStr = SecretStr("dev-webhook-secret")
+    payment_webhook_secret: SecretStr = SecretStr(DEFAULT_WEBHOOK_SECRET)
     # Provider-specific runtime options as JSON, e.g. '{"api_base":"https://..."}'.
     # Put real credentials in a Secret and keep them out of version control.
     payment_provider_options: dict[str, str] = {}
@@ -116,6 +117,11 @@ class Settings(BaseSettings):
     @property
     def is_production(self) -> bool:
         return self.environment == "production"
+
+    @property
+    def is_hardened(self) -> bool:
+        """Staging and production share the same fail-closed guardrails."""
+        return self.environment in {"staging", "production"}
 
     def jwt_keyring(self) -> dict[str, str]:
         if self.jwt_keys:
@@ -172,26 +178,74 @@ class Settings(BaseSettings):
                 raise ValueError("JWT_KEYS must not contain empty secrets")
         if self.captcha_provider != "none" and not self.captcha_secret.get_secret_value().strip():
             raise ValueError("CAPTCHA_SECRET is required when CAPTCHA_PROVIDER is enabled")
-        if self.environment != "production":
+        if len(self.currency) != 3 or not self.currency.isalpha():
+            raise ValueError("CURRENCY must be a 3-letter ISO code")
+        if not self.is_hardened:
             return self
-        if self.secret_key.get_secret_value() == DEFAULT_SECRET:
-            raise ValueError("SECRET_KEY must be overridden in production")
-        if len(self.secret_key.get_secret_value()) < 32:
-            raise ValueError("SECRET_KEY must be at least 32 characters in production")
+
+        env = self.environment
+        secret = self.secret_key.get_secret_value()
+        if secret == DEFAULT_SECRET:
+            raise ValueError(f"SECRET_KEY must be overridden in {env}")
+        if len(secret) < 32:
+            raise ValueError(f"SECRET_KEY must be at least 32 characters in {env}")
         if any(len(key) < 32 for key in self.jwt_keyring().values()):
-            raise ValueError("Every JWT signing key must be at least 32 characters in production")
+            raise ValueError(f"Every JWT signing key must be at least 32 characters in {env}")
         if self.jwt_active_kid not in self.jwt_keyring():
             raise ValueError("JWT_ACTIVE_KID must exist in the configured keyring")
         if self.debug:
-            raise ValueError("DEBUG must be disabled in production")
+            raise ValueError(f"DEBUG must be disabled in {env}")
         if "*" in self.allowed_hosts:
-            raise ValueError("ALLOWED_HOSTS must be explicit in production")
+            raise ValueError(f"ALLOWED_HOSTS must be explicit in {env}")
         if not self.cors_origins:
-            raise ValueError("CORS_ORIGINS must be explicit in production")
+            raise ValueError(f"CORS_ORIGINS must be explicit in {env}")
+        for origin in self.cors_origins:
+            if "*" in origin:
+                raise ValueError(f"CORS_ORIGINS must not contain wildcards in {env}")
+            if not origin.lower().startswith("https://"):
+                raise ValueError(f"CORS_ORIGINS must use https in {env}")
         if self.email_backend != "smtp":
-            raise ValueError("EMAIL_BACKEND must be smtp in production")
+            raise ValueError(f"EMAIL_BACKEND must be smtp in {env}")
         if not self.smtp_host.strip():
-            raise ValueError("SMTP_HOST must be configured in production")
+            raise ValueError(f"SMTP_HOST must be configured in {env}")
+        if self.email_delivery != "outbox":
+            raise ValueError(f"EMAIL_DELIVERY must be outbox in {env}")
+        if not self.rate_limit_enabled:
+            raise ValueError(f"RATE_LIMIT_ENABLED must be true in {env}")
+        if not self.admin_mfa_required:
+            raise ValueError(f"ADMIN_MFA_REQUIRED must be true in {env}")
+
+        webhook_secret = self.payment_webhook_secret.get_secret_value()
+        if webhook_secret == DEFAULT_WEBHOOK_SECRET:
+            raise ValueError(f"PAYMENT_WEBHOOK_SECRET must be overridden in {env}")
+        if len(webhook_secret) < 32:
+            raise ValueError(f"PAYMENT_WEBHOOK_SECRET must be at least 32 characters in {env}")
+
+        provider = self.payment_provider.strip().lower()
+        if not provider:
+            raise ValueError(f"PAYMENT_PROVIDER must be configured in {env}")
+        if self.is_production and provider == "fake":
+            raise ValueError("PAYMENT_PROVIDER must not be fake in production")
+        if provider == "stripe":
+            api_key = self.payment_provider_options.get("api_key", "").strip()
+            if not api_key:
+                raise ValueError(
+                    f"Stripe provider requires api_key in PAYMENT_PROVIDER_OPTIONS in {env}"
+                )
+            api_base = self.payment_provider_options.get("api_base", "").strip()
+            if api_base and not api_base.lower().startswith("https://"):
+                raise ValueError(f"Stripe api_base must use https in {env}")
+            tolerance_raw = self.payment_provider_options.get(
+                "webhook_tolerance_seconds", "300"
+            ).strip()
+            try:
+                tolerance = int(tolerance_raw)
+            except ValueError as exc:
+                raise ValueError(
+                    f"Stripe webhook_tolerance_seconds must be an integer in {env}"
+                ) from exc
+            if tolerance < 1:
+                raise ValueError(f"Stripe webhook_tolerance_seconds must be positive in {env}")
         return self
 
 

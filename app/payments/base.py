@@ -23,6 +23,7 @@ class PaymentEventType(enum.StrEnum):
     SUCCEEDED = "succeeded"
     FAILED = "failed"
     REFUNDED = "refunded"
+    REFUND_FAILED = "refund_failed"
     IGNORED = "ignored"
 
 
@@ -51,8 +52,10 @@ class PaymentEventData:
     reference: str
     raw: dict[str, Any]
     raw_type: str = ""
-    # Optional amount for refund events (in major currency units).
+    # Optional amount for payment/refund events (in major currency units).
     amount: Decimal | None = None
+    # Optional ISO currency code reported by the provider.
+    currency: str | None = None
     # Provider-side refund identifier, used to reconcile with local Refund rows.
     refund_reference: str | None = None
 
@@ -62,6 +65,7 @@ class RefundResult:
     reference: str
     status: str
     amount: Decimal
+    currency: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,6 +103,15 @@ class PaymentProvider(ABC):
         Implementations must reject unsigned/invalid requests with
         ``InvalidSignatureError`` and malformed bodies with an ``AppError``.
         """
+
+    async def cancel_payment(self, *, reference: str) -> bool:
+        """Cancel an outstanding payment intent.
+
+        Returns True when the provider cancelled/voided the intent. Providers
+        that cannot cancel may keep the default False; the order service logs
+        that cancellation was not propagated.
+        """
+        return False
 
     async def refund(
         self,

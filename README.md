@@ -107,7 +107,7 @@ make test        # ou: uv run pytest -q
 make cov         # cobertura com gate de 70%
 ```
 
-Cobertura atual (237 testes, ~97% de cobertura de branches): fluxo de
+Cobertura atual (265 testes, ~97% de cobertura de branches): fluxo de
 cadastro/verificação/reenvio/login, rotação e reuso de refresh, rotação de
 chaves JWT (`kid`), logout com denylist, reset de senha, perfil, MFA
 TOTP/setup/login/disable e exigência para admin, captcha, API keys B2B (hash
@@ -260,14 +260,21 @@ curl -X POST http://localhost:8000/api/v1/admin/orders/<order_id>/refund \
   -d '{"amount":"30.00","reason":"item danificado"}'
 ```
 
-O corpo é opcional (sem `amount` reembolsa o saldo restante). Pedido `paid`
-continua `paid` com `refunded_amount` acumulado até que o total seja
-reembolsado, quando vira `refunded` (terminal); `PATCH .../status` para
-`refunded` é bloqueado com `409 REFUND_ENDPOINT_REQUIRED`. Eventos
-`payment.refunded` e `order.refunded` são entregues no outbox e a métrica
+O corpo é opcional (sem `amount` reembolsa o saldo restante) e aceita o header
+`Idempotency-Key` para replay idempotente. Pedido `paid` continua `paid` com
+`refunded_amount` acumulado até que o total seja reembolsado, quando vira
+`refunded` (terminal); `PATCH .../status` para `refunded` é bloqueado com `409
+REFUND_ENDPOINT_REQUIRED` e pedido `paid` não pode ser cancelado sem estorno.
+Reembolsos `pending` reservam saldo; falha/timeout do gateway fica registrado
+como `failed` sem alterar `refunded_amount`. Eventos `payment.refunded` e
+`order.refunded` são entregues no outbox e a métrica
 `commerce_payment_refunds_total{provider,result}` acompanha as tentativas.
-Detalhes do contrato, adapter Stripe e reconciliação de webhooks em
-[`docs/PAYMENTS.md`](docs/PAYMENTS.md).
+Webhooks só são aceitos para o provider configurado, validam valor/moeda e
+eventos órfãos retornam `503` para reentrega. Em staging/produção o startup
+aplica guardrails fail-closed (secrets fortes, CORS HTTPS sem wildcard,
+`EMAIL_DELIVERY=outbox`, `RATE_LIMIT_ENABLED=true`, `ADMIN_MFA_REQUIRED=true`
+e `PAYMENT_PROVIDER!=fake` em produção). Detalhes do contrato, adapter Stripe
+e reconciliação de webhooks em [`docs/PAYMENTS.md`](docs/PAYMENTS.md).
 
 ## Decisões relevantes
 

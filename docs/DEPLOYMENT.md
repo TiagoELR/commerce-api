@@ -99,15 +99,21 @@ UTC (`python -m app.cli cleanup`) para aplicar a retenção. Falhas transitória
 de lote são logadas e o loop continua no próximo poll; o shutdown isola erros
 de flush do OTel/Sentry, Redis e engine para não mascarar o encerramento.
 
-O checkout e o reembolso aplicam `PAYMENT_PROVIDER_TIMEOUT_SECONDS` (padrão
-10 s no ConfigMap) às chamadas ao provedor e retornam `502
-PAYMENT_PROVIDER_ERROR` em timeout ou falha inesperada, com rollback de
-estoque/cupom/idempotência (checkout) ou de `refunds`/`refunded_amount`
-(reembolso). Para `PAYMENT_PROVIDER=stripe`, defina `PAYMENT_WEBHOOK_SECRET`
-(signing secret) e `PAYMENT_PROVIDER_OPTIONS` no Secret com
-`{"api_key":"sk_live_..."}` (opcionalmente `api_base` e
+O checkout, o cancelamento e o reembolso aplicam
+`PAYMENT_PROVIDER_TIMEOUT_SECONDS` (padrão 10 s no ConfigMap) às chamadas ao
+provedor e retornam `502 PAYMENT_PROVIDER_ERROR` em timeout ou falha
+inesperada. O checkout faz rollback de estoque/cupom/idempotência; o reembolso
+persiste a reserva `pending` antes do gateway, marca o `Refund` como `failed`
+em falha/timeout/rejeição (liberando a reserva) e não altera `refunded_amount`.
+Para `PAYMENT_PROVIDER=stripe`, defina `PAYMENT_WEBHOOK_SECRET` (signing
+secret) e `PAYMENT_PROVIDER_OPTIONS` no Secret com
+`{"api_key":"sk_live_..."}` (opcionalmente `api_base` HTTPS e
 `webhook_tolerance_seconds`) e aponte os eventos `payment_intent.*`,
 `refund.*` e `charge.refunded` para `/api/v1/webhooks/payments/stripe`.
+Staging e produção validam no startup que `PAYMENT_WEBHOOK_SECRET` tem ≥32
+caracteres, CORS usa apenas HTTPS sem wildcard, `EMAIL_DELIVERY=outbox`,
+`RATE_LIMIT_ENABLED=true` e `ADMIN_MFA_REQUIRED=true`; produção também recusa
+`PAYMENT_PROVIDER=fake`.
 
 ## 5. Verificação pós-deploy
 

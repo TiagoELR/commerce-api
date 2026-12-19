@@ -6,6 +6,38 @@ exigem `/api/v2`).
 
 ## [Unreleased]
 
+### Correções de prontidão (Fase 1)
+
+- Configuração fail-closed em `production` **e** `staging`: `SECRET_KEY` e
+  `PAYMENT_WEBHOOK_SECRET` fortes (sem defaults), `DEBUG=false`,
+  `ALLOWED_HOSTS` explícito, `CORS_ORIGINS` sem wildcard e somente HTTPS,
+  `EMAIL_BACKEND=smtp` + `SMTP_HOST` + `EMAIL_DELIVERY=outbox`,
+  `RATE_LIMIT_ENABLED=true`, `ADMIN_MFA_REQUIRED=true`; em produção o provider
+  `fake` é recusado e opções do Stripe (`api_key`, `api_base` HTTPS e
+  `webhook_tolerance_seconds`) são validadas no startup.
+- Webhooks de pagamento só são aceitos para o `PAYMENT_PROVIDER` configurado
+  (`400 PAYMENT_PROVIDER_MISMATCH`), validam o provider do pedido, moeda
+  (`PAYMENT_CURRENCY_MISMATCH`) e valor (`PAYMENT_AMOUNT_MISMATCH`). Eventos
+  órfãos não são mais commitados como processados: retornam `503
+  WEBHOOK_ORDER_NOT_FOUND` para o gateway reentregar.
+- Máquina de estados de pagamento: admin não cancela pedido `PAID` sem estorno
+  (`PAID -> CANCELLED` removido); cancelar pedido pendente chama
+  `cancel_payment` no provider (novo método do contrato, implementado em
+  `fake` e Stripe via `POST /v1/payment_intents/{id}/cancel`); pagamento
+  tardio capturado após cancelamento é estornado automaticamente com chave de
+  idempotência determinística e o pedido vira `refunded`.
+- Reembolsos idempotentes e reconciliáveis: coluna/constraint
+  `refunds.idempotency_key` (migração `7c4f1e2a9b3d`), header
+  `Idempotency-Key` no endpoint admin (replay retorna o mesmo `Refund`),
+  reserva de `Refund` `pending` commitada antes da chamada ao gateway (fora do
+  lock), saldo pendente bloqueia novos estornos, validação de
+  `RefundResult.amount/currency`, falha/timeout/rejeição é persistida como
+  `failed` liberando a reserva, webhook `REFUND_FAILED`
+  (`payment.refund_failed`) reconcilia `pending -> failed`, e o Stripe mapeia
+  `refund.updated` falho para `REFUND_FAILED`.
+- Testes, snapshot OpenAPI e documentação (`PAYMENTS`, `ERRORS`, `SECURITY`,
+  `DEPLOYMENT`, ADR 0007) atualizados.
+
 ### Pagamentos e reembolsos
 
 - Adapter **Stripe** via HTTP (`app/payments/stripe.py`, somente `httpx`, sem

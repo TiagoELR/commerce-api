@@ -119,7 +119,7 @@ async def test_stripe_refund_contract(
         assert form["amount"] == ["500"]
         return httpx.Response(
             200,
-            json={"id": "re_123", "status": "succeeded", "amount": 500},
+            json={"id": "re_123", "status": "succeeded", "amount": 500, "currency": "brl"},
             request=request,
         )
 
@@ -134,6 +134,24 @@ async def test_stripe_refund_contract(
     assert result.reference == "re_123"
     assert result.status == "succeeded"
     assert result.amount == Decimal("5.00")
+    assert result.currency == "BRL"
+
+
+async def test_stripe_cancel_payment_contract(
+    provider: StripePaymentProvider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.method == "POST"
+        assert request.url.path == "/v1/payment_intents/pi_123/cancel"
+        assert request.headers["authorization"] == f"Bearer {API_KEY}"
+        return httpx.Response(
+            200,
+            json={"id": "pi_123", "status": "canceled"},
+            request=request,
+        )
+
+    _install_transport(monkeypatch, handler)
+    assert await provider.cancel_payment(reference="pi_123") is True
 
 
 @pytest.mark.parametrize(
@@ -253,9 +271,9 @@ def test_stripe_webhook_signature_validation(provider: StripePaymentProvider) ->
         (
             "refund.updated",
             {"id": "re_3", "payment_intent": "pi_1", "amount": 300, "status": "failed"},
-            PaymentEventType.IGNORED,
+            PaymentEventType.REFUND_FAILED,
             "pi_1",
-            None,
+            Decimal("3.00"),
             "re_3",
         ),
         (

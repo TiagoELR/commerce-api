@@ -33,6 +33,20 @@
   `JWT_ACTIVE_KID`, aguardar expiração dos tokens, remover chave antiga; em
   vazamento, remova a chave comprometida imediatamente.
 
+## Guardrails de configuração (staging e produção)
+
+- `ENVIRONMENT=staging|production` aplica as mesmas validações fail-closed no
+  startup: `SECRET_KEY` e `PAYMENT_WEBHOOK_SECRET` sem defaults e com ≥32
+  caracteres, chaves JWT ≥32, `DEBUG=false`, `ALLOWED_HOSTS` explícito,
+  `CORS_ORIGINS` não vazio, sem wildcard e apenas HTTPS, `EMAIL_BACKEND=smtp`
+  com `SMTP_HOST`, `EMAIL_DELIVERY=outbox`, `RATE_LIMIT_ENABLED=true` e
+  `ADMIN_MFA_REQUIRED=true`.
+- Em produção `PAYMENT_PROVIDER=fake` é rejeitado. Com `stripe`, o startup
+  exige `api_key`, `api_base` HTTPS (quando definido) e
+  `webhook_tolerance_seconds` inteiro positivo em `PAYMENT_PROVIDER_OPTIONS`.
+- Webhooks de pagamento só são aceitos no endpoint do provider configurado,
+  validam valor/moeda do pedido e não marcam eventos órfãos como processados.
+
 ## API keys B2B
 
 - Formato `cmk_<live|test>_<10 hex>_<secret>`; `live` apenas em produção. A

@@ -468,6 +468,14 @@ async def test_admin_order_status_transitions(
     assert paid.status_code == 200
     assert paid.json()["paid_at"] is not None
 
+    cannot_cancel_paid = await client.patch(
+        f"{API}/admin/orders/{order['id']}/status",
+        headers=admin,
+        json={"status": "cancelled"},
+    )
+    assert cannot_cancel_paid.status_code == 409
+    assert cannot_cancel_paid.json()["code"] == "INVALID_STATUS_TRANSITION"
+
     shipped = await client.patch(
         f"{API}/admin/orders/{order['id']}/status", headers=admin, json={"status": "shipped"}
     )
@@ -499,7 +507,7 @@ async def test_admin_order_status_transitions(
     assert cancelled.json()["cancelled_at"] is not None
     assert (await client.get(f"{API}/products/{second['slug']}")).json()["stock"] == 4
 
-    # A late payment webhook for a cancelled order is recorded but ignored.
+    # A late payment webhook for a cancelled order is refunded automatically.
     event = {
         "id": "evt_late_paid",
         "type": "payment.succeeded",
@@ -515,5 +523,6 @@ async def test_admin_order_status_transitions(
     stored = await db.get(Order, uuid.UUID(pending["id"]))
     assert stored is not None
     await db.refresh(stored)
-    assert stored.status.value == "cancelled"
+    assert stored.status.value == "refunded"
+    assert stored.refunded_amount == stored.total
     assert (await client.get(f"{API}/products/{second['slug']}")).json()["stock"] == 4

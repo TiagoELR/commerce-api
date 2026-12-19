@@ -233,16 +233,24 @@ async def test_cancel_and_success_webhook_leave_consistent_state(
         stored = await session.get(Order, uuid.UUID(order["id"]))
     assert stored is not None
     stock = (await client.get(f"{API}/products/{product['slug']}")).json()["stock"]
-    if stored.status.value == "cancelled":
-        assert cancel_response.status_code == 200
+    if cancel_response.status_code == 200:
+        # Cancel won the race: stock was restored and the late payment that
+        # arrived afterwards was reconciled with an automatic refund.
+        assert stored.status.value in {"cancelled", "refunded"}
         assert stored.paid_at is None
         assert stock == 5
+        if stored.status.value == "refunded":
+            assert stored.refunded_amount == stored.total
+            assert stored.refunded_at is not None
     else:
-        assert stored.status.value == "paid"
         assert cancel_response.status_code == 409
         assert cancel_response.json()["code"] == "ORDER_CANNOT_BE_CANCELLED"
         assert stored.paid_at is not None
         assert stock == 4
+        if stored.status.value == "refunded":  # pragma: no cover - defensive
+            assert stored.refunded_amount == stored.total
+        else:
+            assert stored.status.value == "paid"
 
 
 async def test_concurrent_idempotent_checkout_creates_one_order(

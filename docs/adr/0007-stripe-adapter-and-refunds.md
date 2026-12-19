@@ -35,6 +35,23 @@ idempotência, eventos de saída e métricas.
 - Auditar `order.refunded`, emitir `payment.refunded` e `order.refunded` pelo
   outbox e medir `commerce_payment_refunds_total{provider,result}`.
 
+## Revisão (correções de prontidão — Fase 1)
+
+- `PaymentProvider` ganhou `cancel_payment` (fake e Stripe implementam; cancelar
+  pedido pendente propaga o cancelamento e pagamento tardio capturado é
+  estornado automaticamente).
+- `refunds` ganhou `idempotency_key` (migração `7c4f1e2a9b3d`), header
+  `Idempotency-Key` no endpoint admin, reserva `pending` commitada antes do
+  gateway (saldo pendente bloqueia novo estorno), validação de
+  `RefundResult.amount/currency` e persistência `failed` em
+  falha/timeout/rejeição em vez de rollback do registro.
+- `PaymentEventType.REFUND_FAILED` (`payment.refund_failed`, e
+  `refund.updated` falho no Stripe) reconcilia `pending -> failed`; webhooks
+  validam provider configurado, moeda e valor, e órfãos retornam `503` sem
+  commit; `PAID -> CANCELLED` foi removido.
+- Staging/produção passaram a compartilhar validações fail-closed de secrets,
+  CORS HTTPS, MFA admin, outbox de e-mail, rate limit e provider de pagamento.
+
 ## Consequências
 
 - O P0.1 deixa de estar adiado: há gateway real via HTTP sem SDK proprietário,

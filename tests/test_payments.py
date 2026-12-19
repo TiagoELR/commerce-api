@@ -38,6 +38,7 @@ from tests.helpers import (
     add_to_cart,
     admin_tokens,
     auth_headers,
+    checkout,
     create_product,
     register_and_login,
     shipping_address,
@@ -125,6 +126,24 @@ async def test_fake_refund(fake_provider: FakePaymentProvider) -> None:
     assert result.reference.startswith("refund_fake_ORD-1_")
     assert result.status == "refunded"
     assert result.amount == Decimal("5.00")
+    assert result.currency == "BRL"
+    assert await fake_provider.cancel_payment(reference="fake_ORD-1") is True
+
+
+def test_fake_webhook_parses_optional_currency(fake_provider: FakePaymentProvider) -> None:
+    payload = json.dumps(
+        {
+            "id": "evt_currency",
+            "type": "payment.succeeded",
+            "data": {
+                "reference": "fake_ORD-1",
+                "amount": "10.00",
+                "currency": "brl",
+            },
+        }
+    ).encode()
+    event = fake_provider.parse_webhook(payload, _signed(payload))
+    assert event.currency == "BRL"
 
 
 class _NoRefundProvider(PaymentProvider):
@@ -399,6 +418,100 @@ async def test_create_payment_preserves_app_error() -> None:
 
     assert exc.value.code == "PAYMENT_DECLINED"
     assert exc.value.status_code == 402
+
+
+async def test_webhook_rejects_non_configured_provider(client: AsyncClient) -> None:
+    response = await client.post(
+        f"{API}/webhooks/payments/stripe",
+        content=b"{}",
+        headers={"Content-Type": "application/json"},
+    )
+    assert response.status_code == 400
+    assert response.json()["code"] == "PAYMENT_PROVIDER_MISMATCH"
+
+
+async def test_webhook_validates_amount_and_currency(
+    client: AsyncClient, outbox: dict[str, str], db: AsyncSession
+) -> None:
+    admin = auth_headers(await admin_tokens(client, outbox, db))
+    product = await create_product(client, admin, stock=5, price="25.00")
+    customer = auth_headers(await register_and_login(client, outbox, "mismatch@example.com"))
+    await add_to_cart(client, customer, product["id"], 2)
+    order = await checkout(client, customer)
+
+    wrong_amount = json.dumps(
+        {
+            "id": "evt_wrong_amount",
+            "type": "payment.succeeded",
+            "data": {"reference": order["payment_reference"], "amount": "1.00"},
+        }
+    ).encode()
+    response = await client.post(
+        f"{API}/webhooks/payments/fake",
+        content=wrong_amount,
+        headers={
+            "X-Webhook-Signature": sign_payload(wrong_amount, SECRET),
+            "Content-Type": "application/json",
+        },
+    )
+    assert response.status_code == 400
+    assert response.json()["code"] == "PAYMENT_AMOUNT_MISMATCH"
+
+    wrong_currency = json.dumps(
+        {
+            "id": "evt_wrong_currency",
+            "type": "payment.succeeded",
+            "data": {
+                "reference": order["payment_reference"],
+                "amount": order["total"],
+                "currency": "USD",
+            },
+        }
+    ).encode()
+    response = await client.post(
+        f"{API}/webhooks/payments/fake",
+        content=wrong_currency,
+        headers={
+            "X-Webhook-Signature": sign_payload(wrong_currency, SECRET),
+            "Content-Type": "application/json",
+        },
+    )
+    assert response.status_code == 400
+    assert response.json()["code"] == "PAYMENT_CURRENCY_MISMATCH"
+
+    detail = (await client.get(f"{API}/orders/{order['id']}", headers=customer)).json()
+    assert detail["status"] == "pending_payment"
+    assert await db.scalar(select(func.count()).select_from(Order)) == 1
+
+
+class _CancelProvider(_NoRefundProvider):
+    name = "cancel-provider"
+    cancelled: list[str] = []
+
+    async def cancel_payment(self, *, reference: str) -> bool:
+        type(self).cancelled.append(reference)
+        return True
+
+
+async def test_order_cancel_propagates_to_provider(
+    client: AsyncClient,
+    outbox: dict[str, str],
+    db: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with _provider(monkeypatch, _CancelProvider):
+        customer, _product = await _prepare_checkout(
+            client, outbox, db, email="cancel-provider@example.com"
+        )
+        order = await client.post(
+            f"{API}/orders",
+            headers=customer,
+            json={"shipping_address": shipping_address()},
+        )
+        assert order.status_code == 201, order.text
+        cancelled = await client.post(f"{API}/orders/{order.json()['id']}/cancel", headers=customer)
+        assert cancelled.status_code == 200, cancelled.text
+    assert _CancelProvider.cancelled == [order.json()["payment_reference"]]
 
 
 async def test_webhook_parser_crash_returns_502_and_counts_metric(

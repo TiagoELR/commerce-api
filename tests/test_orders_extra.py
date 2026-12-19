@@ -147,9 +147,11 @@ async def test_failed_webhook_cancels_and_restores_stock(
     }
     late = await _post_webhook(client, late_success)
     assert late.status_code == 200
-    assert (await client.get(f"{API}/orders/{order['id']}", headers=customer)).json()[
-        "status"
-    ] == "cancelled"
+    late_order = (await client.get(f"{API}/orders/{order['id']}", headers=customer)).json()
+    # A captured payment for a cancelled order is reconciled with a refund.
+    assert late_order["status"] == "refunded"
+    assert late_order["refunded_amount"] == order["total"]
+    assert late_order["refunded_at"] is not None
     assert (await client.get(f"{API}/products/{product['slug']}")).json()["stock"] == 5
 
 
@@ -183,16 +185,16 @@ async def test_refunded_ignored_and_orphan_webhooks(
         "type": "payment.succeeded",
         "data": {"reference": "fake_DOES-NOT-EXIST", "amount": "10.00"},
     }
+    # Orphan events are not committed as processed: the provider must retry.
     orphan = await _post_webhook(client, orphan_event)
-    assert orphan.status_code == 200
-    assert orphan.json()["detail"] == "processed"
+    assert orphan.status_code == 503
+    assert orphan.json()["code"] == "WEBHOOK_ORDER_NOT_FOUND"
 
     orphan_dup = await _post_webhook(client, orphan_event)
-    assert orphan_dup.status_code == 200
-    assert "duplicate" in orphan_dup.json()["detail"]
+    assert orphan_dup.status_code == 503
 
     count = await db.scalar(select(func.count()).select_from(PaymentEvent))
-    assert count == 3
+    assert count == 2
 
 
 async def test_webhook_rejects_malformed_payload_and_unknown_provider(

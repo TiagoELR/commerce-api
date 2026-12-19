@@ -100,6 +100,8 @@ class FakePaymentProvider(PaymentProvider):
             refund_reference = (
                 str(refund_reference_raw) if refund_reference_raw is not None else None
             )
+            raw_currency = data.get("currency")
+            currency = str(raw_currency).upper() if raw_currency is not None else None
         except AppError:
             raise
         except (ValueError, KeyError, TypeError) as exc:
@@ -115,8 +117,12 @@ class FakePaymentProvider(PaymentProvider):
             raw=body,
             raw_type=raw_type,
             amount=amount,
+            currency=currency,
             refund_reference=refund_reference,
         )
+
+    async def cancel_payment(self, *, reference: str) -> bool:
+        return True
 
     async def refund(
         self,
@@ -131,6 +137,7 @@ class FakePaymentProvider(PaymentProvider):
             reference=f"refund_{reference}_{secrets.token_hex(4)}",
             status="refunded",
             amount=amount,
+            currency=currency,
         )
 
 

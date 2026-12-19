@@ -29,11 +29,14 @@ class Refund(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         server_default=RefundStatus.PENDING.value,
     )
     reason: Mapped[str | None] = mapped_column(String(255))
+    # Stable key sent to the provider and used to replay admin refund requests.
+    idempotency_key: Mapped[str | None] = mapped_column(String(120))
     created_by_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL")
     )
 
     __table_args__ = (
         UniqueConstraint("provider", "reference", name="uq_refunds_provider_reference"),
+        UniqueConstraint("order_id", "idempotency_key", name="uq_refunds_order_idempotency"),
         Index("ix_refunds_order_created", "order_id", "created_at"),
     )

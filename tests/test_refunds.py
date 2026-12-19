@@ -127,6 +127,7 @@ class _CustomProvider(PaymentProvider):
             "payment.succeeded": PaymentEventType.SUCCEEDED,
             "payment.failed": PaymentEventType.FAILED,
             "payment.refunded": PaymentEventType.REFUNDED,
+            "payment.refund_failed": PaymentEventType.REFUND_FAILED,
         }.get(raw_type, PaymentEventType.IGNORED)
         raw_amount = data.get("amount")
         return PaymentEventData(
@@ -230,6 +231,88 @@ class _PendingRefundProvider(_CustomProvider):
         idempotency_key: str | None = None,
     ) -> RefundResult:
         return RefundResult(reference="re_pending_1", status="pending", amount=amount)
+
+
+class _CountingRefundProvider(_CustomProvider):
+    name = "countingrefund"
+    calls = 0
+
+    async def refund(
+        self,
+        *,
+        reference: str,
+        amount: Decimal,
+        currency: str,
+        reason: str | None = None,
+        idempotency_key: str | None = None,
+    ) -> RefundResult:
+        type(self).calls += 1
+        return RefundResult(
+            reference=f"re_count_{type(self).calls}",
+            status="succeeded",
+            amount=amount,
+            currency=currency,
+        )
+
+
+class _RejectingRefundProvider(_CustomProvider):
+    name = "rejectingrefund"
+
+    async def refund(
+        self,
+        *,
+        reference: str,
+        amount: Decimal,
+        currency: str,
+        reason: str | None = None,
+        idempotency_key: str | None = None,
+    ) -> RefundResult:
+        return RefundResult(
+            reference="re_rejected_1",
+            status="failed",
+            amount=amount,
+            currency=currency,
+        )
+
+
+class _MismatchedResultRefundProvider(_CustomProvider):
+    name = "mismatchedrefund"
+
+    async def refund(
+        self,
+        *,
+        reference: str,
+        amount: Decimal,
+        currency: str,
+        reason: str | None = None,
+        idempotency_key: str | None = None,
+    ) -> RefundResult:
+        return RefundResult(
+            reference="re_mismatch_1",
+            status="succeeded",
+            amount=amount + Decimal("1.00"),
+            currency=currency,
+        )
+
+
+class _WrongCurrencyRefundProvider(_CustomProvider):
+    name = "wrongcurrencyrefund"
+
+    async def refund(
+        self,
+        *,
+        reference: str,
+        amount: Decimal,
+        currency: str,
+        reason: str | None = None,
+        idempotency_key: str | None = None,
+    ) -> RefundResult:
+        return RefundResult(
+            reference="re_currency_1",
+            status="succeeded",
+            amount=amount,
+            currency="USD",
+        )
 
 
 @contextmanager
@@ -509,7 +592,9 @@ async def test_refund_provider_failure_and_timeout_rollback(
     detail = (await client.get(f"{API}/orders/{order['id']}", headers=customer)).json()
     assert detail["status"] == "paid"
     assert detail["refunded_amount"] == "0.00"
-    assert await db.scalar(select(func.count()).select_from(Refund)) == 0
+    failed_row = await db.scalar(select(Refund).where(Refund.order_id == uuid.UUID(order["id"])))
+    assert failed_row is not None
+    assert failed_row.status is RefundStatus.FAILED
 
     timeout_before = _metric(
         "commerce_payment_refunds_total", provider="slowrefund", result="timeout"
@@ -530,7 +615,10 @@ async def test_refund_provider_failure_and_timeout_rollback(
     )
     detail = (await client.get(f"{API}/orders/{order['id']}", headers=customer)).json()
     assert detail["status"] == "paid"
-    assert await db.scalar(select(func.count()).select_from(Refund)) == 0
+    assert detail["refunded_amount"] == "0.00"
+    timeout_row = await db.scalar(select(Refund).where(Refund.order_id == uuid.UUID(order["id"])))
+    assert timeout_row is not None
+    assert timeout_row.status is RefundStatus.FAILED
 
 
 async def test_pending_refund_is_reconciled_by_webhook(
@@ -604,6 +692,134 @@ async def test_pending_refund_is_reconciled_by_webhook(
         stored = await db.scalar(select(Refund))
         assert stored is not None
         assert stored.status is RefundStatus.SUCCEEDED
+
+
+async def test_refund_idempotency_key_replays_and_persists(
+    client: AsyncClient,
+    outbox: dict[str, str],
+    db: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _CountingRefundProvider.calls = 0
+    with _use_provider(monkeypatch, _CountingRefundProvider):
+        admin, customer, order = await _custom_order(
+            client, outbox, db, email="idemrefund@example.com"
+        )
+        headers = {**admin, "Idempotency-Key": "refund-request-1"}
+        first = await client.post(
+            f"{API}/admin/orders/{order['id']}/refund",
+            headers=headers,
+            json={"amount": "40.00", "reason": "manual"},
+        )
+        assert first.status_code == 201, first.text
+        second = await client.post(
+            f"{API}/admin/orders/{order['id']}/refund",
+            headers=headers,
+            json={"amount": "40.00", "reason": "manual"},
+        )
+        assert second.status_code == 201, second.text
+        assert second.json()["id"] == first.json()["id"]
+        assert _CountingRefundProvider.calls == 1
+
+        conflict = await client.post(
+            f"{API}/admin/orders/{order['id']}/refund",
+            headers=headers,
+            json={"amount": "10.00"},
+        )
+        assert conflict.status_code == 409
+        assert conflict.json()["code"] == "IDEMPOTENCY_KEY_REUSED"
+
+    stored = await db.scalar(select(Refund).where(Refund.id == uuid.UUID(first.json()["id"])))
+    assert stored is not None
+    assert stored.idempotency_key == "refund-request-1"
+    detail = (await client.get(f"{API}/orders/{order['id']}", headers=customer)).json()
+    assert detail["refunded_amount"] == "40.00"
+
+
+async def test_pending_refund_reserves_balance_and_failure_releases_it(
+    client: AsyncClient,
+    outbox: dict[str, str],
+    db: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with _use_provider(monkeypatch, _PendingRefundProvider):
+        admin, customer, order = await _custom_order(
+            client, outbox, db, email="reserve@example.com"
+        )
+        pending = await client.post(
+            f"{API}/admin/orders/{order['id']}/refund", headers=admin, json={}
+        )
+        assert pending.status_code == 201, pending.text
+        assert pending.json()["status"] == "pending"
+        refund_id = pending.json()["id"]
+
+        # The pending amount is reserved: a second full/partial refund is rejected.
+        blocked = await client.post(
+            f"{API}/admin/orders/{order['id']}/refund",
+            headers=admin,
+            json={"amount": "10.00"},
+        )
+        assert blocked.status_code == 409
+        assert blocked.json()["code"] == "ORDER_NOT_REFUNDABLE"
+
+        failed_event = {
+            "id": "evt_refund_failed_1",
+            "type": "payment.refund_failed",
+            "data": {
+                "reference": order["payment_reference"],
+                "amount": "100.00",
+                "refund_reference": "re_pending_1",
+            },
+        }
+        response = await client.post(
+            f"{API}/webhooks/payments/pendingrefund",
+            content=json.dumps(failed_event).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["detail"] == "processed"
+
+        stored = await db.scalar(select(Refund).where(Refund.id == uuid.UUID(refund_id)))
+        assert stored is not None
+        assert stored.status is RefundStatus.FAILED
+        retry = await client.post(
+            f"{API}/admin/orders/{order['id']}/refund",
+            headers=admin,
+            json={"amount": "40.00"},
+        )
+        assert retry.status_code == 201, retry.text
+        assert retry.json()["status"] == "pending"
+        detail = (await client.get(f"{API}/orders/{order['id']}", headers=customer)).json()
+        assert detail["status"] == "paid"
+        assert detail["refunded_amount"] == "0.00"
+
+
+@pytest.mark.parametrize(
+    "provider_cls",
+    [_RejectingRefundProvider, _MismatchedResultRefundProvider, _WrongCurrencyRefundProvider],
+)
+async def test_refund_provider_failed_or_invalid_result_is_persisted_as_failed(
+    client: AsyncClient,
+    outbox: dict[str, str],
+    db: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    provider_cls: type[_CustomProvider],
+) -> None:
+    with _use_provider(monkeypatch, provider_cls):
+        admin, customer, order = await _custom_order(
+            client, outbox, db, email=f"{provider_cls.name}@example.com"
+        )
+        response = await client.post(
+            f"{API}/admin/orders/{order['id']}/refund", headers=admin, json={}
+        )
+    assert response.status_code == 502
+    assert response.json()["code"] == "PAYMENT_PROVIDER_ERROR"
+    stored = await db.scalar(select(Refund).where(Refund.order_id == uuid.UUID(order["id"])))
+    assert stored is not None
+    assert stored.status is RefundStatus.FAILED
+    detail = (await client.get(f"{API}/orders/{order['id']}", headers=customer)).json()
+    assert detail["status"] == "paid"
+    assert detail["refunded_amount"] == "0.00"
 
 
 async def test_refunded_webhook_partial_full_and_invalid_amounts(

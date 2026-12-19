@@ -10,6 +10,9 @@ from app.core.config import DEFAULT_SECRET, Settings
 VALID_SECRET = "p" * 40
 
 
+VALID_WEBHOOK_SECRET = "w" * 40
+
+
 def _settings(**overrides: object) -> Settings:
     values: dict[str, object] = {
         "_env_file": None,
@@ -20,6 +23,12 @@ def _settings(**overrides: object) -> Settings:
         "debug": False,
         "email_backend": "smtp",
         "smtp_host": "smtp.example.com",
+        "email_delivery": "outbox",
+        "rate_limit_enabled": True,
+        "admin_mfa_required": True,
+        "payment_provider": "stripe",
+        "payment_provider_options": {"api_key": "sk_test_placeholder"},
+        "payment_webhook_secret": VALID_WEBHOOK_SECRET,
     }
     values.update(overrides)
     return Settings(**values)  # type: ignore[arg-type]
@@ -33,6 +42,16 @@ def test_production_settings_accept_explicit_safe_values() -> None:
     assert settings.cors_origins == ["https://shop.example.com"]
 
 
+def test_staging_settings_share_production_guardrails() -> None:
+    settings = _settings(environment="staging", payment_provider="fake")
+
+    assert settings.is_hardened is True
+    assert settings.is_production is False
+
+    with pytest.raises(ValidationError, match="SECRET_KEY must be overridden in staging"):
+        _settings(environment="staging", secret_key=DEFAULT_SECRET)
+
+
 @pytest.mark.parametrize(
     ("overrides", "message"),
     [
@@ -44,8 +63,42 @@ def test_production_settings_accept_explicit_safe_values() -> None:
             "ALLOWED_HOSTS must be explicit in production",
         ),
         ({"cors_origins": []}, "CORS_ORIGINS must be explicit in production"),
+        ({"cors_origins": ["*"]}, "CORS_ORIGINS must not contain wildcards in production"),
+        (
+            {"cors_origins": ["http://shop.example.com"]},
+            "CORS_ORIGINS must use https in production",
+        ),
         ({"email_backend": "console"}, "EMAIL_BACKEND must be smtp in production"),
         ({"smtp_host": "  "}, "SMTP_HOST must be configured in production"),
+        ({"email_delivery": "sync"}, "EMAIL_DELIVERY must be outbox in production"),
+        ({"rate_limit_enabled": False}, "RATE_LIMIT_ENABLED must be true in production"),
+        ({"admin_mfa_required": False}, "ADMIN_MFA_REQUIRED must be true in production"),
+        (
+            {"payment_webhook_secret": "dev-webhook-secret"},
+            "PAYMENT_WEBHOOK_SECRET must be overridden in production",
+        ),
+        (
+            {"payment_webhook_secret": "short"},
+            "PAYMENT_WEBHOOK_SECRET must be at least 32 characters",
+        ),
+        ({"payment_provider": "fake"}, "PAYMENT_PROVIDER must not be fake in production"),
+        (
+            {"payment_provider_options": {}},
+            "Stripe provider requires api_key",
+        ),
+        (
+            {"payment_provider_options": {"api_key": "sk_test", "api_base": "http://x"}},
+            "Stripe api_base must use https",
+        ),
+        (
+            {
+                "payment_provider_options": {
+                    "api_key": "sk_test",
+                    "webhook_tolerance_seconds": "0",
+                }
+            },
+            "Stripe webhook_tolerance_seconds must be positive",
+        ),
     ],
 )
 def test_production_settings_reject_unsafe_values(
@@ -53,6 +106,25 @@ def test_production_settings_reject_unsafe_values(
 ) -> None:
     with pytest.raises(ValidationError, match=message):
         _settings(**overrides)
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"cors_origins": ["*"]}, "CORS_ORIGINS must not contain wildcards in staging"),
+        ({"email_delivery": "sync"}, "EMAIL_DELIVERY must be outbox in staging"),
+        ({"rate_limit_enabled": False}, "RATE_LIMIT_ENABLED must be true in staging"),
+        ({"admin_mfa_required": False}, "ADMIN_MFA_REQUIRED must be true in staging"),
+        (
+            {"payment_webhook_secret": "dev-webhook-secret"},
+            "PAYMENT_WEBHOOK_SECRET must be overridden in staging",
+        ),
+        ({"payment_provider_options": {}}, "Stripe provider requires api_key"),
+    ],
+)
+def test_staging_settings_reject_unsafe_values(overrides: dict[str, object], message: str) -> None:
+    with pytest.raises(ValidationError, match=message):
+        _settings(environment="staging", **overrides)
 
 
 @pytest.mark.parametrize(

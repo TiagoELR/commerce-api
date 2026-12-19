@@ -18,6 +18,7 @@ import time
 from collections.abc import Mapping
 from decimal import Decimal
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -230,7 +231,7 @@ class StripePaymentProvider(PaymentProvider):
         ):
             raise _invalid_payload()
 
-        event_type, reference, amount, refund_reference = self._normalize(raw_type, obj)
+        event_type, reference, amount, currency, refund_reference = self._normalize(raw_type, obj)
         return PaymentEventData(
             id=event_id,
             type=event_type,
@@ -238,12 +239,21 @@ class StripePaymentProvider(PaymentProvider):
             raw=body,
             raw_type=raw_type,
             amount=amount,
+            currency=currency,
             refund_reference=refund_reference,
         )
 
+    @staticmethod
+    def _currency(obj: dict[str, Any]) -> str | None:
+        raw = obj.get("currency")
+        if isinstance(raw, str) and raw.strip():
+            return raw.strip().upper()
+        return None
+
     def _normalize(
         self, raw_type: str, obj: dict[str, Any]
-    ) -> tuple[PaymentEventType, str, Decimal | None, str | None]:
+    ) -> tuple[PaymentEventType, str, Decimal | None, str | None, str | None]:
+        currency = self._currency(obj)
         if raw_type in {
             "payment_intent.succeeded",
             "payment_intent.payment_failed",
@@ -252,12 +262,15 @@ class StripePaymentProvider(PaymentProvider):
             reference = obj.get("id")
             if not isinstance(reference, str) or not reference:
                 raise _invalid_payload("Payment intent id is missing")
-            event_type = (
-                PaymentEventType.SUCCEEDED
-                if raw_type == "payment_intent.succeeded"
-                else PaymentEventType.FAILED
-            )
-            return event_type, reference, _money_from_minor(obj.get("amount_received")), None
+            if raw_type == "payment_intent.succeeded":
+                return (
+                    PaymentEventType.SUCCEEDED,
+                    reference,
+                    _money_from_minor(obj.get("amount_received")),
+                    currency,
+                    None,
+                )
+            return PaymentEventType.FAILED, reference, None, currency, None
 
         if raw_type in {"refund.created", "refund.updated"}:
             reference = obj.get("payment_intent") or obj.get("charge") or obj.get("id")
@@ -267,14 +280,10 @@ class StripePaymentProvider(PaymentProvider):
             if not isinstance(refund_id, str) or not refund_id:
                 raise _invalid_payload("Refund id is missing")
             status = str(obj.get("status") or "").lower()
+            amount = _money_from_minor(obj.get("amount"))
             if status in {"failed", "canceled", "cancelled"}:
-                return PaymentEventType.IGNORED, reference, None, refund_id
-            return (
-                PaymentEventType.REFUNDED,
-                reference,
-                _money_from_minor(obj.get("amount")),
-                refund_id,
-            )
+                return PaymentEventType.REFUND_FAILED, reference, amount, currency, refund_id
+            return PaymentEventType.REFUNDED, reference, amount, currency, refund_id
 
         if raw_type == "charge.refunded":
             reference = obj.get("payment_intent") or obj.get("id")
@@ -288,15 +297,22 @@ class StripePaymentProvider(PaymentProvider):
                 and (Decimal(amount) * Decimal(100) >= Decimal(charge_amount))
             )
             if not full_refund:
-                return PaymentEventType.IGNORED, reference, None, None
+                return PaymentEventType.IGNORED, reference, None, currency, None
             charge_id = obj.get("id")
             refund_reference = f"charge_{charge_id}" if isinstance(charge_id, str) else None
-            return PaymentEventType.REFUNDED, reference, amount, refund_reference
+            return PaymentEventType.REFUNDED, reference, amount, currency, refund_reference
 
         reference = obj.get("payment_intent") or obj.get("id")
         if not isinstance(reference, str):
             reference = ""
-        return PaymentEventType.IGNORED, reference, None, None
+        return PaymentEventType.IGNORED, reference, None, currency, None
+
+    async def cancel_payment(self, *, reference: str) -> bool:
+        payload = await self._request(
+            "POST",
+            f"/v1/payment_intents/{quote(reference, safe='')}/cancel",
+        )
+        return str(payload.get("status") or "").lower() in {"canceled", "cancelled"}
 
     async def refund(
         self,
@@ -320,8 +336,15 @@ class StripePaymentProvider(PaymentProvider):
         if not isinstance(refund_id, str) or not refund_id:
             raise PaymentProviderError("Payment provider returned an incomplete refund")
         refund_amount = _money_from_minor(payload.get("amount"))
+        raw_currency = payload.get("currency")
+        refund_currency = (
+            raw_currency.strip().upper()
+            if isinstance(raw_currency, str) and raw_currency.strip()
+            else None
+        )
         return RefundResult(
             reference=refund_id,
             status=str(payload.get("status") or "pending"),
             amount=refund_amount if refund_amount is not None else amount.quantize(Decimal("0.01")),
+            currency=refund_currency,
         )

@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, Request, Response
+from fastapi import APIRouter, Depends, Header, Query, Request, Response
 
 from app.api.deps import CurrentAdmin, Uow
 from app.core.errors import AppError, ConflictError, NotFoundError
@@ -299,9 +299,14 @@ async def refund_order(
     uow: Uow,
     request: Request,
     payload: RefundCreate | None = None,
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key", max_length=120)] = None,
 ) -> RefundRead:
     refund = await order_service.refund_order(
-        uow, order_id, payload or RefundCreate(), actor_id=admin.id
+        uow,
+        order_id,
+        payload or RefundCreate(),
+        actor_id=admin.id,
+        idempotency_key=idempotency_key,
     )
     audit_service.record(
         uow,
