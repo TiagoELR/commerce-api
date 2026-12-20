@@ -59,6 +59,11 @@ create_commerce_secrets() {
 
 up() {
   log "applying platform (ingress-nginx, metrics-server, observability, mail)"
+  # Job templates are immutable; recreate the completed admission jobs so
+  # manifest hardening changes can be applied on repeated runs.
+  "$KUBECTL" -n ingress-nginx delete job \
+    ingress-nginx-admission-create ingress-nginx-admission-patch \
+    --ignore-not-found >/dev/null
   "$KUBECTL" apply -k deploy/k8s/platform
 
   if [[ "${SKIP_BUILD:-0}" != "1" ]]; then

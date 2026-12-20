@@ -48,6 +48,12 @@ exigem `/api/v2`).
   (o runner passou a usar Python 3.14, incompatível com a versão anterior);
   falso positivo do identificador de cache de API key suprimido com
   justificativa no código.
+- Supply chain: manifests de observabilidade (Grafana, Loki, Tempo) passam a
+  usar `readOnlyRootFilesystem: true` com volume `/tmp` dedicado; Promtail,
+  metrics-server e ingress-nginx recebem `securityContext` em nível de pod.
+  Exceções aceitas do scan Trivy ficam documentadas por arquivo/check em
+  `.trivyignore.yaml` e o bootstrap local recria os Jobs imutáveis do
+  ingress-nginx antes do apply.
 - Documentação (`DEPLOYMENT`, `BACKUP`, `OBSERVABILITY`, `RUNBOOKS`,
   `DELIVERY`, `GITOPS`, `SECURITY`, `SLO`, `CHANGE_MANAGEMENT`) e README
   atualizados.

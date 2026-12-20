@@ -420,6 +420,10 @@ spec:
         app.kubernetes.io/part-of: ingress-nginx
         app.kubernetes.io/version: 1.12.1
     spec:
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
       containers:
       - args:
         - /nginx-ingress-controller
@@ -533,6 +537,10 @@ spec:
         app.kubernetes.io/version: 1.12.1
       name: ingress-nginx-admission-create
     spec:
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
       containers:
       - args:
         - create
@@ -585,6 +593,10 @@ spec:
         app.kubernetes.io/version: 1.12.1
       name: ingress-nginx-admission-patch
     spec:
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
       containers:
       - args:
         - patch

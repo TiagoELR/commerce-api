@@ -13,6 +13,11 @@ plataforma:
   (exceto o de deploy, que precisa empurrar o commit de promoção).
 - Bloquear force-push e deleção da branch; exigir histórico linear (squash).
 - Assinatura de commits e Dependabot alerts/security updates habilitados.
+- O scan Trivy de filesystem (`.github/workflows/ci.yml`) bloqueia achados
+  `HIGH`/`CRITICAL`; exceções aceitas ficam versionadas e justificadas por
+  arquivo/check em `.trivyignore.yaml` (RBAC de backup/observabilidade,
+  manifests upstream do ingress-nginx, patches parciais do kustomize e
+  componentes locais de desenvolvimento).
 
 ## Promoção de imagem
 
