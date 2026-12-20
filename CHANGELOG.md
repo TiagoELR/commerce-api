@@ -44,6 +44,10 @@ exigem `/api/v2`).
   `upload-artifact@v7`, `setup-uv@v10.4.2`, `trivy-action@v0.36.0`,
   `dependency-review-action@v5.0.1`, `cosign-installer@v4.1.4` e actions
   Docker nas majors atuais).
+- SAST: Semgrep atualizado para `1.190.0` e executado em Python 3.12 no CI
+  (o runner passou a usar Python 3.14, incompatível com a versão anterior);
+  falso positivo do identificador de cache de API key suprimido com
+  justificativa no código.
 - Documentação (`DEPLOYMENT`, `BACKUP`, `OBSERVABILITY`, `RUNBOOKS`,
   `DELIVERY`, `GITOPS`, `SECURITY`, `SLO`, `CHANGE_MANAGEMENT`) e README
   atualizados.

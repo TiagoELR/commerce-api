@@ -125,7 +125,7 @@ jobs:
         run: uv tool run --from bandit==1.8.3 bandit -r app -ll -q
       - name: Semgrep (SAST)
         run: |
-          uv tool run --from semgrep==1.100.0 semgrep scan \
+          uv tool run --python 3.12 --from semgrep==1.190.0 semgrep scan \
             --config p/python --config p/fastapi \
             --error --exclude tests --exclude .venv app
 
