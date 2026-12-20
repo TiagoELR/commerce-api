@@ -39,7 +39,8 @@ não é permitido em expressões `if` do GitHub Actions).
 
 - `deploy/k8s/examples/kyverno-verify-images.yaml`: políticas Kyverno para
   exigir assinatura cosign keyless e restringir registries no namespace
-  `commerce`. Aplique após instalar Kyverno e ajustar `your-org`.
+  `commerce` (já configuradas para `TiagoELR/commerce-api` e
+  `ghcr.io/tiagoelr`). Aplique após instalar Kyverno.
 - `deploy/k8s/examples/external-secret.yaml`: External Secrets Operator ou
   Sealed Secrets para eliminar Secrets estáticos do Git.
 - `deploy/k8s/examples/cert-manager-certificate.yaml`: TLS automatizado via

@@ -48,8 +48,9 @@ jobs:
           IMAGE_TAG: ${{ inputs.image_tag }}
           REPO: ${{ github.repository }}
         run: |
+          REPO_LOWER="${REPO,,}"
           cosign verify \
-            "ghcr.io/${REPO}:${IMAGE_TAG}" \
+            "ghcr.io/${REPO_LOWER}:${IMAGE_TAG}" \
             --certificate-identity-regexp "^https://github.com/${REPO}/.github/workflows/ci.yml@refs/(heads/main|tags/v.*)$" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com
 
@@ -63,9 +64,10 @@ jobs:
           IMAGE_TAG: ${{ inputs.image_tag }}
           REPO: ${{ github.repository }}
         run: |
+          REPO_LOWER="${REPO,,}"
           cd "deploy/k8s/overlays/${ENVIRONMENT}"
           kustomize edit set image \
-            "ghcr.io/your-org/commerce-api=ghcr.io/${REPO}:${IMAGE_TAG}"
+            "ghcr.io/tiagoelr/commerce-api=ghcr.io/${REPO_LOWER}:${IMAGE_TAG}"
 
       - name: Commit and push promotion
         id: promote

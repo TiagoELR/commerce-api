@@ -43,6 +43,11 @@ exigem `/api/v2`).
 - Documentação (`DEPLOYMENT`, `BACKUP`, `OBSERVABILITY`, `RUNBOOKS`,
   `DELIVERY`, `GITOPS`, `SECURITY`, `SLO`, `CHANGE_MANAGEMENT`) e README
   atualizados.
+- Repositório publicado em `TiagoELR/commerce-api`: `CODEOWNERS`, GitOps
+  (`repoURL`), overlays, Kyverno, runbooks do Prometheus e docs apontam para o
+  owner/repositório reais; imagens GHCR usam `ghcr.io/tiagoelr/commerce-api` e
+  o CI/promoção normalizam `github.repository` para minúsculas antes de
+  publicar, verificar e fixar a tag.
 
 ### Correções de prontidão (Fase 3)
 

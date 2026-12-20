@@ -6,7 +6,7 @@ resources:
   - infra.yaml
   - ../../backup/overlays/local
 images:
-  - name: ghcr.io/your-org/commerce-api
+  - name: ghcr.io/tiagoelr/commerce-api
     newName: commerce-api
     newTag: local
 replicas:

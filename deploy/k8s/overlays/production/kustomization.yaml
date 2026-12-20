@@ -4,7 +4,7 @@ resources:
   - ../../base
   - pgbouncer.yaml
 images:
-  - name: ghcr.io/your-org/commerce-api
+  - name: ghcr.io/tiagoelr/commerce-api
     newTag: 0.1.0
 replicas:
   - name: commerce-api

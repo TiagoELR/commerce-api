@@ -36,7 +36,7 @@ spec:
               type: RuntimeDefault
           containers:
             - name: cleanup
-              image: ghcr.io/your-org/commerce-api:0.1.0
+              image: ghcr.io/tiagoelr/commerce-api:0.1.0
               command: ["python", "-m", "app.cli", "cleanup"]
               envFrom:
                 - configMapRef:

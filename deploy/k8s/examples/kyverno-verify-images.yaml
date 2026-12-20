@@ -20,11 +20,11 @@ spec:
                 - commerce
       verifyImages:
         - imageReferences:
-            - "ghcr.io/your-org/commerce-api*"
+            - "ghcr.io/tiagoelr/commerce-api*"
           attestors:
             - entries:
                 - keyless:
-                    subject: "https://github.com/your-org/commerce-api/.github/workflows/ci.yml@refs/heads/main"
+                    subject: "https://github.com/TiagoELR/commerce-api/.github/workflows/ci.yml@refs/heads/main"
                     issuer: "https://token.actions.githubusercontent.com"
                     rekor:
                       url: https://rekor.sigstore.dev
@@ -46,8 +46,8 @@ spec:
               namespaces:
                 - commerce
       validate:
-        message: "Images must come from ghcr.io/your-org or an approved mirror."
+        message: "Images must come from ghcr.io/tiagoelr or an approved mirror."
         pattern:
           spec:
             containers:
-              - image: "ghcr.io/your-org/* | registry.internal.example.com/*"
+              - image: "ghcr.io/tiagoelr/* | registry.internal.example.com/*"
