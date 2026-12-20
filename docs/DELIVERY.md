@@ -13,6 +13,12 @@ plataforma:
   (exceto o de deploy, que precisa empurrar o commit de promoção).
 - Bloquear force-push e deleção da branch; exigir histórico linear (squash).
 - Assinatura de commits e Dependabot alerts/security updates habilitados.
+- Em conta GitHub Free com repositório privado, a API de branch protection
+  retorna HTTP 403 (`Upgrade to GitHub Pro or make this repository public`).
+  Nesse cenário, os Environments `staging` e `production` restringem deploys
+  à branch `main` via deployment branch policy, e os checks do CI continuam
+  validando cada push/PR; reative a proteção completa após upgrade ou
+  publicação do repositório.
 - O scan Trivy de filesystem (`.github/workflows/ci.yml`) bloqueia achados
   `HIGH`/`CRITICAL`; exceções aceitas ficam versionadas e justificadas por
   arquivo/check em `.trivyignore.yaml` (RBAC de backup/observabilidade,
@@ -33,7 +39,9 @@ plataforma:
 4. Em falha de sync/saúde, o workflow faz `git revert` do commit de promoção e
    empurra o revert para a branch default.
 5. O Environment `production` deve exigir revisores manuais; `staging` pode ser
-   automático.
+   automático. Nesta conta Free privada, os Environments já restringem a
+   branch `main`, mas required reviewers ainda dependem de upgrade (HTTP 422
+   ao criar a regra); configure-os assim que o plano permitir.
 
 Sem `ARGOCD_SERVER`/`ARGOCD_AUTH_TOKEN` configurados, o workflow emite um aviso
 (`::warning::`) e apenas atualiza o GitOps; o Argo CD reconcilia no próximo
