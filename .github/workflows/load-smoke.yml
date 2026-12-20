@@ -79,7 +79,7 @@ jobs:
         run: ./load/run.sh scenarios/smoke.js
       - name: Upload API logs on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: api-logs
           path: /tmp/api.log
