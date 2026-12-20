@@ -52,7 +52,7 @@ jobs:
       BASE_URL: http://127.0.0.1:8000
       HOST_HEADER: 127.0.0.1
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - uses: astral-sh/setup-uv@v10
