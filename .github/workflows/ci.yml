@@ -93,10 +93,15 @@ jobs:
         with:
           persist-credentials: false
       - name: Dependency review
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && github.event.repository.private == false
         uses: actions/dependency-review-action@v5.0.1
         with:
           fail-on-severity: high
+      - name: Note private repository dependency review
+        if: github.event_name == 'pull_request' && github.event.repository.private == true
+        run: |
+          echo "Dependency Review API requires GitHub Advanced Security on private repositories;"
+          echo "dependency vulnerabilities remain covered by pip-audit (quality) and Trivy (supply-chain)."
       - name: Scan repository (secrets, IaC, config)
         uses: aquasecurity/trivy-action@v0.36.0
         with:

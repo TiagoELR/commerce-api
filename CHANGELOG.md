@@ -54,6 +54,9 @@ exigem `/api/v2`).
   Exceções aceitas do scan Trivy ficam documentadas por arquivo/check em
   `.trivyignore.yaml` e o bootstrap local recria os Jobs imutáveis do
   ingress-nginx antes do apply.
+- Dependency Review só roda em repositórios públicos (a API exige GitHub
+  Advanced Security em repositórios privados); em repositórios privados o job
+  registra o aviso e mantém `pip-audit` e Trivy como cobertura de dependências.
 - Documentação (`DEPLOYMENT`, `BACKUP`, `OBSERVABILITY`, `RUNBOOKS`,
   `DELIVERY`, `GITOPS`, `SECURITY`, `SLO`, `CHANGE_MANAGEMENT`) e README
   atualizados.
