@@ -54,9 +54,8 @@
   `CORS_ORIGINS` não vazio, sem wildcard e apenas HTTPS, `EMAIL_BACKEND=smtp`
   com `SMTP_HOST`, `EMAIL_DELIVERY=outbox`, `RATE_LIMIT_ENABLED=true` e
   `ADMIN_MFA_REQUIRED=true`.
-- Em produção `PAYMENT_PROVIDER=fake` é rejeitado. Com `stripe`, o startup
-  exige `api_key`, `api_base` HTTPS (quando definido) e
-  `webhook_tolerance_seconds` inteiro positivo em `PAYMENT_PROVIDER_OPTIONS`.
+- Em produção `PAYMENT_PROVIDER=fake` é rejeitado. Com `hyperswitch`, o startup
+  exige `api_key` e `api_base` HTTPS em `PAYMENT_PROVIDER_OPTIONS`.
 - Webhooks de pagamento só são aceitos no endpoint do provider configurado,
   validam valor/moeda do pedido e não marcam eventos órfãos como processados.
 - Os ConfigMaps renderizados dos overlays `local`, `staging` e `production` são

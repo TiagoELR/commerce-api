@@ -422,7 +422,7 @@ async def test_create_payment_preserves_app_error() -> None:
 
 async def test_webhook_rejects_non_configured_provider(client: AsyncClient) -> None:
     response = await client.post(
-        f"{API}/webhooks/payments/stripe",
+        f"{API}/webhooks/payments/hyperswitch",
         content=b"{}",
         headers={"Content-Type": "application/json"},
     )

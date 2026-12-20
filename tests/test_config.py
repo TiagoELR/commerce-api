@@ -26,8 +26,11 @@ def _settings(**overrides: object) -> Settings:
         "email_delivery": "outbox",
         "rate_limit_enabled": True,
         "admin_mfa_required": True,
-        "payment_provider": "stripe",
-        "payment_provider_options": {"api_key": "sk_test_placeholder"},
+        "payment_provider": "hyperswitch",
+        "payment_provider_options": {
+            "api_key": "snd_test_placeholder",
+            "api_base": "https://hyperswitch.example.com",
+        },
         "payment_webhook_secret": VALID_WEBHOOK_SECRET,
     }
     values.update(overrides)
@@ -84,20 +87,15 @@ def test_staging_settings_share_production_guardrails() -> None:
         ({"payment_provider": "fake"}, "PAYMENT_PROVIDER must not be fake in production"),
         (
             {"payment_provider_options": {}},
-            "Stripe provider requires api_key",
+            "Hyperswitch provider requires api_key",
         ),
         (
-            {"payment_provider_options": {"api_key": "sk_test", "api_base": "http://x"}},
-            "Stripe api_base must use https",
+            {"payment_provider_options": {"api_key": "snd_test"}},
+            "Hyperswitch provider requires api_base",
         ),
         (
-            {
-                "payment_provider_options": {
-                    "api_key": "sk_test",
-                    "webhook_tolerance_seconds": "0",
-                }
-            },
-            "Stripe webhook_tolerance_seconds must be positive",
+            {"payment_provider_options": {"api_key": "snd_test", "api_base": "http://x"}},
+            "Hyperswitch api_base must use https",
         ),
     ],
 )
@@ -119,7 +117,7 @@ def test_production_settings_reject_unsafe_values(
             {"payment_webhook_secret": "dev-webhook-secret"},
             "PAYMENT_WEBHOOK_SECRET must be overridden in staging",
         ),
-        ({"payment_provider_options": {}}, "Stripe provider requires api_key"),
+        ({"payment_provider_options": {}}, "Hyperswitch provider requires api_key"),
     ],
 )
 def test_staging_settings_reject_unsafe_values(overrides: dict[str, object], message: str) -> None:

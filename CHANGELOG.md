@@ -6,6 +6,19 @@ exigem `/api/v2`).
 
 ## [Unreleased]
 
+### Pagamentos 100% open source
+
+- Adapter Stripe removido e substituído pelo adapter HTTP **Hyperswitch**
+  (Apache-2.0, self-hostable) em `app/payments/hyperswitch.py`, registrado
+  como plugin `hyperswitch`: criação/cancelamento de pagamentos, refunds com
+  `refund_id` idempotente, assinatura `X-Webhook-Signature-512` (HMAC-SHA512),
+  normalização de eventos e `IGNORED` confirmado com 2xx sem exigir pedido.
+- Produção passa a usar `PAYMENT_PROVIDER=hyperswitch` com `api_key` e
+  `api_base` HTTPS em `PAYMENT_PROVIDER_OPTIONS`; guardrails, exemplos de
+  Secret, validação de manifests, OpenAPI/docs e ADR 0008 atualizados.
+- Testes de contrato HTTP, erros, assinatura, eventos e fluxo e2e
+  checkout → webhook → reembolso migrados para `tests/test_hyperswitch_provider.py`.
+
 ### Correções de prontidão (Fase 4)
 
 - Probes desacoplados do `Host`/`ALLOWED_HOSTS`: `HealthExemptTrustedHostMiddleware`
@@ -21,7 +34,7 @@ exigem `/api/v2`).
 - Overlays corrigidos: local passa a `ENVIRONMENT=local` (sem acionar
   guardrails de staging com console/CORS HTTP/`ALLOWED_HOSTS=*`); produção
   define `ALLOWED_HOSTS`/`CORS_ORIGINS`/`FRONTEND_URL` alinhados ao ingress e
-  `PAYMENT_PROVIDER=stripe` (com `PAYMENT_PROVIDER_OPTIONS` ativo no
+  `PAYMENT_PROVIDER=hyperswitch` (com `PAYMENT_PROVIDER_OPTIONS` ativo no
   `secret.example.yaml`); staging ganha PDB `minAvailable: 1`.
 - Backup: pgBackRest com retenção de WAL limitada
   (`repo1-retention-archive=2|4`, tipo `full`) e opções S3 de produção

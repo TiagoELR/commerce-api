@@ -150,7 +150,7 @@ contador.
 | 409 | `IDEMPOTENCY_REQUEST_IN_PROGRESS` | Outra requisição com o mesmo `Idempotency-Key` ainda está em andamento (claim sem resposta fresca; após `IDEMPOTENCY_IN_PROGRESS_TIMEOUT_SECONDS` pode ser recuperada) |
 | 409 | `REFUND_ENDPOINT_REQUIRED` | `PATCH /admin/orders/{id}/status` tentou definir `refunded` diretamente |
 | 409 | `INVALID_REFUND_AMOUNT` | Valor de reembolso calculado não é positivo (defesa adicional) |
-| 503 | `PAYMENT_PROVIDER_NOT_CONFIGURED` | Provider selecionado sem opções obrigatórias (ex.: `api_key` do Stripe) ou tolerância inválida |
+| 503 | `PAYMENT_PROVIDER_NOT_CONFIGURED` | Provider selecionado sem opções obrigatórias (ex.: `api_key`/`api_base` do Hyperswitch) |
 | 503 | `WEBHOOK_ORDER_NOT_FOUND` | Webhook de pagamento recebido antes de o pedido existir; não é gravado como processado (gateway reentrega) |
 | 502 | `PAYMENT_PROVIDER_ERROR` | Timeout/falha inesperada ao chamar o provedor no checkout/cancelamento/reembolso, rejeição de refund ou `RefundResult` inválido |
 | 502 | `LATE_PAYMENT_REQUIRES_REFUND` | Pagamento capturado após cancelamento e provider não suporta estorno |

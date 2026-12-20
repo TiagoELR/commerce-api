@@ -318,8 +318,11 @@ async def test_production_app_hides_docs_and_enables_hsts(monkeypatch) -> None:
         email_delivery="outbox",
         rate_limit_enabled=True,
         admin_mfa_required=True,
-        payment_provider="stripe",
-        payment_provider_options={"api_key": "sk_test_placeholder"},
+        payment_provider="hyperswitch",
+        payment_provider_options={
+            "api_key": "snd_test_placeholder",
+            "api_base": "https://hyperswitch.example.com",
+        },
         payment_webhook_secret="w" * 40,
     )
     monkeypatch.setattr("app.main.get_settings", lambda: settings)

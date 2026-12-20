@@ -20,7 +20,7 @@ Recursos gerados pelo kustomize que o Argo CD entrega:
   `ADMIN_MFA_REQUIRED=true`, PDB com `minAvailable: 1`) e
   `deploy/k8s/overlays/production` (base + patches de produção, incluindo
   PgBouncer; `ALLOWED_HOSTS`/`CORS_ORIGINS`/`FRONTEND_URL` alinhados ao
-  ingress do `patch-ingress.yaml` e `PAYMENT_PROVIDER=stripe`);
+  ingress do `patch-ingress.yaml` e `PAYMENT_PROVIDER=hyperswitch`);
 - Job de migração com hook `PreSync` (`deploy/k8s/base/migration-job.yaml`), ou
   seja, roda antes do rollout e é recriado a cada sync;
 - Job `pgbackrest-stanza-create` com hook `PostSync` quando o overlay de backup

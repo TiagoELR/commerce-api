@@ -4,7 +4,7 @@ API REST de e-commerce em **FastAPI**, assíncrona, preparada para produção em
 Kubernetes. Autenticação completa (Argon2id, JWT access com rotação de chaves +
 refresh com rotação e detecção de reuso, MFA TOTP, captcha opcional), API keys
 B2B com escopos e rotação, catálogo, estoque, carrinho, cupons, pedidos,
-pagamentos plugáveis (fake + Stripe HTTP), reembolsos totais/parciais e
+pagamentos plugáveis (fake + Hyperswitch HTTP self-hostable), reembolsos totais/parciais e
 webhooks idempotentes.
 
 ## Stack
@@ -34,7 +34,7 @@ app/
   repositories/ acesso a dados (Repository pattern)
   services/     regras de negócio e transações
   schemas/      contratos Pydantic
-  payments/     contrato agnóstico + fake assinado + adapter Stripe HTTP
+  payments/     contrato agnóstico + fake assinado + adapter Hyperswitch HTTP
   cli.py        bootstrap de administradores e rotina de limpeza
   worker.py     consumidor do outbox (e-mail com retry/backoff)
 migrations/     migrações Alembic
@@ -131,9 +131,9 @@ health sem afrouxar rotas de API, headers automáticos de depreciação
 bootstrap de observabilidade (OTLP, Sentry, tracing e shutdown), feature flags,
 snapshot OpenAPI, CLI administrativa, worker do outbox, dead-letter retry e
 payloads inválidos no outbox, reembolsos totais/parciais com auditoria/eventos/
-métricas e reconciliação por webhook, e adapter Stripe (contrato HTTP,
-assinatura `Stripe-Signature`, normalização de eventos, opções do registry e
-fluxo e2e checkout → webhook → reembolso), webhooks com DNS pin/Host/SNI e
+métricas e reconciliação por webhook, e adapter Hyperswitch open source
+(contrato HTTP, assinatura `X-Webhook-Signature-512`, normalização de eventos,
+opções do registry e fluxo e2e checkout → webhook → reembolso), webhooks com DNS pin/Host/SNI e
 proteção contra rebinding, idempotência atômica de checkout (resposta gravada
 no mesmo commit, normalização da chave, reclaim de claim stale vs 409 de claim
 em andamento), lease/poison-pill do outbox e retry concorrente de dead-letter
@@ -255,10 +255,10 @@ auditoria; exclusão de conta remove os endpoints. Detalhes em
 
 ### Pagamentos e reembolsos
 
-Configure o provedor em `PAYMENT_PROVIDER` (`fake` ou `stripe`). Para o Stripe,
-defina `PAYMENT_WEBHOOK_SECRET` com o signing secret e
-`PAYMENT_PROVIDER_OPTIONS` (JSON no Secret) com `api_key` e, opcionalmente,
-`api_base` e `webhook_tolerance_seconds`. O backend expõe as capacidades em
+Configure o provedor em `PAYMENT_PROVIDER` (`fake` ou `hyperswitch`). Para o
+Hyperswitch (Apache-2.0, self-hostable), defina `PAYMENT_WEBHOOK_SECRET` igual
+ao `payment_response_hash_key` e `PAYMENT_PROVIDER_OPTIONS` (JSON no Secret)
+com `api_key` e `api_base` HTTPS. O backend expõe as capacidades em
 `GET /api/v1/payments/providers` e aceita webhooks assinados em
 `POST /api/v1/webhooks/payments/{provider}`.
 
@@ -285,7 +285,7 @@ Webhooks só são aceitos para o provider configurado, validam valor/moeda e
 eventos órfãos retornam `503` para reentrega. Em staging/produção o startup
 aplica guardrails fail-closed (secrets fortes, CORS HTTPS sem wildcard,
 `EMAIL_DELIVERY=outbox`, `RATE_LIMIT_ENABLED=true`, `ADMIN_MFA_REQUIRED=true`
-e `PAYMENT_PROVIDER!=fake` em produção). Detalhes do contrato, adapter Stripe
+e `PAYMENT_PROVIDER!=fake` em produção). Detalhes do contrato, adapter Hyperswitch
 e reconciliação de webhooks em [`docs/PAYMENTS.md`](docs/PAYMENTS.md).
 
 ## Decisões relevantes
@@ -304,9 +304,9 @@ e reconciliação de webhooks em [`docs/PAYMENTS.md`](docs/PAYMENTS.md).
   `DELETE` condicional. Webhooks têm unicidade por `(provider, event_id)`.
 - **Pagamentos plugáveis**: contrato tipado com eventos canônicos, capacidades
   e registro por plugin (`app/payments/registry.py`). O provider `fake` assina
-  webhooks com HMAC-SHA256 e serve de referência; o adapter `stripe` usa a API
-  HTTP diretamente (`httpx`, sem SDK) para PaymentIntents, Refunds e validação
-  `Stripe-Signature`. Reembolsos totais/parciais passam pelo endpoint admin,
+  webhooks com HMAC-SHA256 e serve de referência; o adapter `hyperswitch` usa a
+  API HTTP diretamente (`httpx`, sem SDK) para pagamentos, refunds e validação
+  `X-Webhook-Signature-512`. Reembolsos totais/parciais passam pelo endpoint admin,
   são idempotentes, auditados e geram eventos/payloads consistentes.
 - **Rate limit e falha controlada**: throttle geral/webhooks e denylist falham
   abertos; login/cadastro/recuperação/MFA/checkout/API keys/lockout por conta

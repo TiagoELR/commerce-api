@@ -3,7 +3,7 @@
 A camada de pagamentos é **agnóstica de provedor**: o fluxo de pedidos conhece
 apenas o contrato em `app/payments/base.py`. Nenhum SDK externo é obrigatório —
 provedores reais entram como plugins. O projeto inclui o provider `fake` de
-referência e um adapter Stripe via HTTP (`httpx`).
+referência e um adapter Hyperswitch via HTTP (`httpx`).
 
 ## Contrato
 
@@ -32,7 +32,7 @@ class PaymentProvider(ABC):
   `supports_pix` e `webhook_signature_header`.
 - `cancel_payment` tem implementação padrão que retorna `False` (provider sem
   cancelamento); o serviço de pedidos registra aviso e segue, enquanto `fake`
-  e Stripe confirmam o cancelamento da intenção.
+  e Hyperswitch confirmam o cancelamento da intenção.
 - `refund` tem implementação padrão que lança `UnsupportedPaymentOperation`
   (HTTP 501). Provedores que suportam sobrescrevem e podem usar `reason` e
   `idempotency_key` (repassada ao gateway para evitar estornos duplicados);
@@ -120,7 +120,7 @@ Regras e efeitos:
 ### Webhook `REFUNDED`
 
 O webhook é idempotente e funciona para estornos iniciados no gateway (ex.:
-painel do Stripe) ou como confirmação de um reembolso `pending` criado pela
+painel do Hyperswitch) ou como confirmação de um reembolso `pending` criado pela
 API:
 
 - eventos duplicados por `(provider, event_id)` são descartados;
@@ -136,63 +136,64 @@ API:
   estorno pendente/reconciliação de pagamento tardio); após `refunded` o estado
   é terminal.
 
-## Stripe (adapter HTTP)
+## Hyperswitch (adapter HTTP)
 
-`StripePaymentProvider` (`app/payments/stripe.py`) usa a API HTTP do Stripe
-diretamente com `httpx` (sem SDK proprietário) e é registrado como `stripe`.
+`HyperswitchPaymentProvider` (`app/payments/hyperswitch.py`) fala com a API
+HTTP do [Hyperswitch](https://github.com/juspay/hyperswitch) (Apache-2.0,
+self-hostable) diretamente com `httpx`, sem SDK proprietário, e é registrado
+como `hyperswitch`. Nenhuma dependência comercial é necessária: você pode
+rodar o Hyperswitch no seu próprio cluster ou usar uma instância compatível.
 
 Configuração:
 
 ```dotenv
-PAYMENT_PROVIDER=stripe
-PAYMENT_WEBHOOK_SECRET=whsec_...                # signing secret do webhook Stripe
+PAYMENT_PROVIDER=hyperswitch
+PAYMENT_WEBHOOK_SECRET=<payment_response_hash_key>  # ≥32 caracteres
 PAYMENT_PROVIDER_TIMEOUT_SECONDS=10
-# api_key e api_base (opcional) em JSON; mantenha api_key no Secret:
-PAYMENT_PROVIDER_OPTIONS={"api_key":"sk_test_...","api_base":"https://api.stripe.com","webhook_tolerance_seconds":"300"}
+# api_key e api_base em JSON; mantenha api_key no Secret:
+PAYMENT_PROVIDER_OPTIONS={"api_key":"snd_...","api_base":"https://hyperswitch.example.com"}
 ```
 
-- `api_key` é obrigatória; ausência ou `webhook_tolerance_seconds` inválido
-  retorna `503 PAYMENT_PROVIDER_NOT_CONFIGURED`.
-- `api_base` permite sandbox/proxy (padrão `https://api.stripe.com`);
-  `webhook_tolerance_seconds` controla a janela anti-replay da assinatura
-  (padrão 300 s).
-- Pagamentos: `POST /v1/payment_intents` com valor em unidades menores,
-  moeda minúscula, `metadata[order_number]`, `receipt_email` e
-  `automatic_payment_methods[enabled]=true`; `client_secret` e
-  `redirect_url` (`next_action.redirect_to_url`) são mapeados para
+- `api_key` e `api_base` são obrigatórias; ausência retorna
+  `503 PAYMENT_PROVIDER_NOT_CONFIGURED` e, em staging/produção, `api_base`
+  precisa usar HTTPS.
+- Pagamentos: `POST /payments` com `amount` em unidades menores,
+  `currency` em maiúsculas, `capture_method=automatic`, `confirm=false`,
+  `customer.email`, `description` e `metadata.order_number`; `payment_id`,
+  `client_secret`, `status` e `next_action.redirect_to_url` são mapeados para
   `PaymentIntent`.
-- Cancelamento: `POST /v1/payment_intents/{id}/cancel`; retorna `true` quando
-  o status final é `canceled`.
-- Estornos: `POST /v1/refunds` com `payment_intent` e `amount` em unidades
-  menores, enviando `Idempotency-Key`; o `id`/`status`/`amount`/`currency`
-  retornados viram `RefundResult` (status desconhecido/pending permanece
-  `pending` e é reconciliado por webhook).
-- Assinatura: `Stripe-Signature: t=<unix>,v1=<hex>` (múltiplos `v1` aceitos)
-  verificada com HMAC-SHA256 sobre `<t>.<corpo bruto>`, comparação em tempo
-  constante e rejeição fora da tolerância (`401 INVALID_SIGNATURE`).
+- Cancelamento: `POST /payments/{payment_id}/cancel` com
+  `cancellation_reason=requested_by_customer`; retorna `true` quando o status
+  final é `cancelled`.
+- Estornos: `POST /refunds` com `payment_id`, `amount` em unidades menores,
+  `refund_type=instant`, `reason` opcional e `refund_id` determinístico
+  derivado do `idempotency_key` local para evitar duplicidade; `refund_id`,
+  `status`, `amount` e `currency` retornados viram `RefundResult`.
+- Assinatura: header `X-Webhook-Signature-512` com HMAC-SHA512 em hexadecimal
+  do corpo bruto, comparação em tempo constante (`401 INVALID_SIGNATURE`). O
+  segredo deve ser igual ao `payment_response_hash_key` do business profile.
+- Payload: `{merchant_id, event_id, event_type, content: {type, object}}`.
 - Eventos mapeados:
-  - `payment_intent.succeeded` → `SUCCEEDED` (com `amount_received` e
-    `currency`);
-  - `payment_intent.payment_failed` / `payment_intent.canceled` → `FAILED`;
-  - `refund.created` / `refund.updated` (status não falho) → `REFUNDED` com
-    `amount`, `currency` e `refund_reference = refund.id`;
-  - `refund.updated` com status `failed`/`canceled` → `REFUND_FAILED`;
-  - `charge.refunded` somente quando `amount_refunded >= amount` (estorno
-    total) → `REFUNDED`;
-  - demais eventos → `IGNORED`.
-- Assine no painel Stripe (ou via API) os eventos `payment_intent.*`,
-  `refund.*` e `charge.refunded` apontando para
-  `POST /api/v1/webhooks/payments/stripe`. Falhas HTTP/rede/resposta inválida
-  viram `PaymentProviderError` (502) e incrementam
-  `commerce_payment_webhooks_total{provider="stripe",result="payment_provider_error"}`
-  quando inesperadas no parser.
+  - `payment_succeeded` (`content.type=payment_details`) → `SUCCEEDED` com
+    `amount_received` (ou `amount`) e `currency`;
+  - `payment_failed` / `payment_cancelled` / `payment_expired` →
+    `FAILED`;
+  - `refund_succeeded` (`content.type=refund_details`) → `REFUNDED` com
+    `amount`, `currency` e `refund_reference = refund_id`;
+  - `refund_failed` → `REFUND_FAILED`;
+  - demais eventos (disputas, payouts, mandatos, atualizações
+    informacionais) → `IGNORED`, confirmados com 2xx sem exigir pedido.
+- Configure o webhook de saída do Hyperswitch para
+  `POST /api/v1/webhooks/payments/hyperswitch`. Falhas HTTP/rede/resposta
+  inválida viram `PaymentProviderError` (502).
 - Capacidades expostas: `supports_refund=true`,
   `supports_partial_refund=true`, `supports_pix=true`,
-  `webhook_signature_header="Stripe-Signature"`.
+  `webhook_signature_header="X-Webhook-Signature-512"`.
 
-> Pix no Stripe depende de habilitar o método na conta; o adapter anuncia a
-> capacidade e devolve `redirect_url`/`next_action` quando o Stripe exigir
-> ação do cliente. Valide os métodos habilitados no sandbox antes de produção.
+> Pix e outros métodos dependem dos conectores habilitados no seu deployment
+> Hyperswitch; o adapter anuncia a capacidade e devolve `redirect_url` quando o
+> provedor exigir ação do cliente. Valide os métodos habilitados no sandbox
+> antes de produção.
 
 ## Registro de provedores
 
@@ -218,7 +219,7 @@ register_provider(
 )
 ```
 
-- O `fake` e o `stripe` são registrados no import do pacote.
+- O `fake` e o `hyperswitch` são registrados no import do pacote.
 - Nomes duplicados falham com `ValueError`; `override=True` existe para testes.
 - `get_payment_provider()` resolve `PAYMENT_PROVIDER`; nomes desconhecidos
   retornam `UNSUPPORTED_PAYMENT_PROVIDER` (400) com a lista de disponíveis.
@@ -318,10 +319,11 @@ saída, validações, capacidades do provedor, métricas, timeout/falha persisti
 como `failed`, reserva de `pending`, `Idempotency-Key` com replay,
 `REFUND_FAILED`, validação de `RefundResult`, reconciliação de reembolso
 `pending` e webhooks `REFUNDED` duplicados/excedentes.
-`tests/test_stripe_provider.py` cobre o contrato HTTP de
-PaymentIntents/Refunds/cancelamento, mapeamento de erros, assinatura
-`Stripe-Signature`, normalização de eventos (incluindo `REFUND_FAILED`),
-opções do registry e um fluxo ponta a ponta checkout → webhook → reembolso.
+`tests/test_hyperswitch_provider.py` cobre o contrato HTTP de
+pagamentos/refunds/cancelamento, mapeamento de erros, assinatura
+`X-Webhook-Signature-512`, normalização de eventos (incluindo `REFUND_FAILED`
+e `IGNORED`), opções do registry e um fluxo ponta a ponta checkout → webhook →
+reembolso.
 `tests/test_payments.py` cobre provider configurado no webhook, validação de
 valor/moeda, propagação de cancelamento e rollback do checkout;
 `tests/test_orders_extra.py` cobre órfãos `503` e estorno automático de

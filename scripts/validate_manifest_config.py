@@ -38,7 +38,12 @@ SYNTHETIC_SECRETS = {
     "secret_key": "manifest-check-secret-key-not-a-real-credential",
     "payment_webhook_secret": "manifest-check-webhook-secret-not-real",
     "jwt_keys": json.dumps({"v1": "manifest-check-jwt-key-not-a-real-credential"}),
-    "payment_provider_options": json.dumps({"api_key": "sk_test_manifest_check_placeholder"}),
+    "payment_provider_options": json.dumps(
+        {
+            "api_key": "snd_test_manifest_check_placeholder",
+            "api_base": "https://hyperswitch.example.com",
+        }
+    ),
 }
 
 

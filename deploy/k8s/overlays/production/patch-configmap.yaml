@@ -7,10 +7,10 @@ data:
   ALLOWED_HOSTS: '["api.your-domain.com"]'
   CORS_ORIGINS: '["https://www.your-domain.com"]'
   FRONTEND_URL: "https://www.your-domain.com"
-  # Production rejects the fake provider at startup. Use the reference Stripe
-  # adapter (configure api_key via PAYMENT_PROVIDER_OPTIONS in the Secret) or
-  # another registered provider.
-  PAYMENT_PROVIDER: "stripe"
+  # Production rejects the fake provider at startup. Use the open-source
+  # Hyperswitch adapter (configure api_key and api_base via
+  # PAYMENT_PROVIDER_OPTIONS in the Secret) or another registered provider.
+  PAYMENT_PROVIDER: "hyperswitch"
   # Requires an OTLP/HTTP collector reachable at the endpoint below.
   OTEL_ENABLED: "true"
   OTEL_TRACES_SAMPLE_RATIO: "0.1"

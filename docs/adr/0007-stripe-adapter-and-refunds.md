@@ -1,5 +1,7 @@
 # ADR 0007 — Adapter Stripe via HTTP e ciclo de vida de reembolsos
 
+> Status: substituído pelo [ADR 0008](0008-hyperswitch-adapter.md).
+
 ## Contexto
 
 O ADR 0001 adiou explicitamente o P0.1: adapter de gateway real e fluxo de

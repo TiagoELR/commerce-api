@@ -127,8 +127,11 @@ def test_init_sentry_disables_pii_and_request_bodies(monkeypatch) -> None:
         email_delivery="outbox",
         rate_limit_enabled=True,
         admin_mfa_required=True,
-        payment_provider="stripe",
-        payment_provider_options={"api_key": "sk_test_placeholder"},
+        payment_provider="hyperswitch",
+        payment_provider_options={
+            "api_key": "snd_test_placeholder",
+            "api_base": "https://hyperswitch.example.com",
+        },
         payment_webhook_secret="w" * 40,
         sentry_dsn="https://key@sentry.example.com/1",
         sentry_traces_sample_rate=0.25,

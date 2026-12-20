@@ -274,26 +274,19 @@ class Settings(BaseSettings):
             raise ValueError(f"PAYMENT_PROVIDER must be configured in {env}")
         if self.is_production and provider == "fake":
             raise ValueError("PAYMENT_PROVIDER must not be fake in production")
-        if provider == "stripe":
+        if provider == "hyperswitch":
             api_key = self.payment_provider_options.get("api_key", "").strip()
             if not api_key:
                 raise ValueError(
-                    f"Stripe provider requires api_key in PAYMENT_PROVIDER_OPTIONS in {env}"
+                    f"Hyperswitch provider requires api_key in PAYMENT_PROVIDER_OPTIONS in {env}"
                 )
             api_base = self.payment_provider_options.get("api_base", "").strip()
-            if api_base and not api_base.lower().startswith("https://"):
-                raise ValueError(f"Stripe api_base must use https in {env}")
-            tolerance_raw = self.payment_provider_options.get(
-                "webhook_tolerance_seconds", "300"
-            ).strip()
-            try:
-                tolerance = int(tolerance_raw)
-            except ValueError as exc:
+            if not api_base:
                 raise ValueError(
-                    f"Stripe webhook_tolerance_seconds must be an integer in {env}"
-                ) from exc
-            if tolerance < 1:
-                raise ValueError(f"Stripe webhook_tolerance_seconds must be positive in {env}")
+                    f"Hyperswitch provider requires api_base in PAYMENT_PROVIDER_OPTIONS in {env}"
+                )
+            if not api_base.lower().startswith("https://"):
+                raise ValueError(f"Hyperswitch api_base must use https in {env}")
         return self
 
 

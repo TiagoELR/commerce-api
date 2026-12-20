@@ -892,6 +892,17 @@ async def handle_payment_webhook(
     if not recorded:
         PAYMENT_WEBHOOKS.labels(provider=provider.name, result="duplicate").inc()
         return False
+    if event.type is PaymentEventType.IGNORED:
+        # Acknowledge unrelated or informational provider events without
+        # requiring a matching order reference.
+        await uow.commit()
+        PAYMENT_WEBHOOKS.labels(provider=provider.name, result="ignored").inc()
+        logger.info(
+            "webhook_event_ignored",
+            provider=provider.name,
+            event_type=event.raw_type or str(event.type),
+        )
+        return True
 
     # Lock the order row so cancel/payment transitions serialize: the loser
     # re-reads the committed status and never restores stock twice.

@@ -1,8 +1,8 @@
 """Provider-agnostic payment contract.
 
-Every provider (fake, Stripe, Mercado Pago, ...) implements this interface and
-maps its native events to :class:`PaymentEventType`. The order service never
-depends on provider-specific strings, headers or SDK types.
+Every provider (fake, Hyperswitch, ...) implements this interface and maps its
+native events to :class:`PaymentEventType`. The order service never depends on
+provider-specific strings, headers or SDK types.
 """
 
 from __future__ import annotations
