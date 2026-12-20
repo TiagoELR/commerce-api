@@ -61,3 +61,13 @@ patches:
           name: data
           persistentVolumeClaim:
             claimName: alertmanager-data
+  - target:
+      kind: Ingress
+      name: grafana
+    patch: |-
+      - op: replace
+        path: /spec/rules/0/host
+        value: grafana.your-domain.com
+      - op: replace
+        path: /spec/tls/0/hosts/0
+        value: grafana.your-domain.com

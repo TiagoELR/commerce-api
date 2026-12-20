@@ -57,6 +57,30 @@ create_commerce_secrets() {
   rm -rf "$tmpdir"
 }
 
+create_grafana_tls() {
+  "$KUBECTL" create namespace observability --dry-run=client -o yaml | "$KUBECTL" apply -f - >/dev/null
+
+  if "$KUBECTL" -n observability get secret grafana-tls >/dev/null 2>&1; then
+    log "secret observability/grafana-tls already exists; keeping it"
+    return
+  fi
+
+  log "creating self-signed TLS secret observability/grafana-tls for grafana.localhost"
+  local tmpdir
+  tmpdir="$(mktemp -d)"
+  openssl req -x509 -nodes -newkey rsa:2048 -days 365 \
+    -keyout "$tmpdir/tls.key" \
+    -out "$tmpdir/tls.crt" \
+    -subj "/CN=grafana.localhost" \
+    -addext "subjectAltName=DNS:grafana.localhost,DNS:localhost,IP:127.0.0.1" \
+    >/dev/null 2>&1
+  "$KUBECTL" -n observability create secret tls grafana-tls \
+    --cert="$tmpdir/tls.crt" \
+    --key="$tmpdir/tls.key" \
+    --dry-run=client -o yaml | "$KUBECTL" apply -f - >/dev/null
+  rm -rf "$tmpdir"
+}
+
 up() {
   log "applying platform (ingress-nginx, metrics-server, observability, mail)"
   # Job templates are immutable; recreate the completed admission jobs so
@@ -65,6 +89,7 @@ up() {
     ingress-nginx-admission-create ingress-nginx-admission-patch \
     --ignore-not-found >/dev/null
   "$KUBECTL" apply -k deploy/k8s/platform
+  create_grafana_tls
 
   if [[ "${SKIP_BUILD:-0}" != "1" ]]; then
     log "building local images commerce-api:local and commerce-postgres:16-local"
@@ -120,7 +145,7 @@ status() {
   echo
   "$KUBECTL" -n kube-system get deployment metrics-server
   echo
-  "$KUBECTL" -n observability get pods,svc
+  "$KUBECTL" -n observability get pods,svc,ingress
   echo
   "$KUBECTL" -n mail get pods,svc
   echo
@@ -130,7 +155,8 @@ status() {
 Endpoints after `make cluster-forward`:
   API HTTP  : http://api.localhost:8080 (use: curl --resolve api.localhost:8080:127.0.0.1)
   API HTTPS : https://api.localhost:8443 (self-signed; curl -k --resolve api.localhost:8443:127.0.0.1)
-  Grafana   : http://localhost:3000 (admin / admin)
+  Grafana   : https://grafana.localhost:8443 (self-signed; curl -k --resolve grafana.localhost:8443:127.0.0.1)
+  Grafana   : http://localhost:3000 (admin / admin; port-forward direto)
   Prometheus: http://localhost:9090
   Alertmgr  : http://localhost:9093
   Mailpit   : http://localhost:8025

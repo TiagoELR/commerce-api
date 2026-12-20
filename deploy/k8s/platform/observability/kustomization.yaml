@@ -10,6 +10,7 @@ resources:
   - alertmanager-config.yaml
   - grafana.yaml
   - grafana-provisioning.yaml
+  - grafana-ingress.yaml
   - kube-state-metrics.yaml
   - otel-collector.yaml
   - tempo.yaml

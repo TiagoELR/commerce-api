@@ -6,6 +6,14 @@ exigem `/api/v2`).
 
 ## [Unreleased]
 
+### Observabilidade
+
+- Ingress `grafana.localhost` adicionado ao platform local, com TLS
+  self-signed `observability/grafana-tls` criado de forma idempotente por
+  `scripts/local-cluster.sh`; overlay de produção troca o host para o
+  placeholder `grafana.your-domain.com`. Endpoints documentados em
+  `docs/OBSERVABILITY.md` e `docs/DEPLOYMENT.md`.
+
 ### Repositório público e governança
 
 - Repositório `TiagoELR/commerce-api` tornado público sem segredos reais no

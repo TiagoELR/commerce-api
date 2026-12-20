@@ -196,6 +196,11 @@ Detalhes de fiação:
   auth por resultado, outbox por tópico/resultado, entregas de webhooks por
   evento/resultado, latência de entrega, backlog do outbox e taxa de falha de
   entrega. Importe no Grafana e selecione a datasource Prometheus.
+- O Grafana é exposto pelo Ingress `grafana.localhost` (TLS self-signed
+  `observability/grafana-tls` criado por `scripts/local-cluster.sh`); em
+  produção o overlay `observability-production` troca o host para
+  `grafana.your-domain.com` (placeholder) e exige TLS/autenticação adequados
+  antes de expor o `admin`/`admin` local.
 - O Alertmanager local envia tudo ao Mailpit; em produção use rotas por
   severidade (crítico para PagerDuty/Slack/e-mail com `repeat_interval` menor)
   conforme `deploy/k8s/examples/alertmanager-production.yaml`, com
@@ -226,9 +231,13 @@ Com `make cluster-up` + `make cluster-forward`, a validação ponta a ponta é:
 curl -fsS localhost:9090/api/v1/targets | jq -r '.data.activeTargets[] | [.labels.job, .health] | @tsv'
 curl -fsS localhost:9090/api/v1/rules | jq -r '.data.groups[] | [.name, (.rules | length)] | @tsv'
 
-# Grafana: health, datasources e dashboard
+# Grafana: health, datasources e dashboard (port-forward direto)
 curl -fsS localhost:3000/api/health
 curl -fsS -u admin:admin localhost:3000/api/datasources | jq -r '.[].name'
+
+# Grafana via Ingress HTTPS (self-signed)
+curl -kfsS --resolve grafana.localhost:8443:127.0.0.1 \
+  https://grafana.localhost:8443/api/health
 
 # Tempo: traces da API e busca por trace_id
 curl -fsS 'localhost:3200/api/search?tags=service.name%3Dcommerce-api&limit=5'

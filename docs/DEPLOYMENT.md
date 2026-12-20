@@ -287,7 +287,8 @@ O script `scripts/local-cluster.sh up` executa, de forma idempotente:
 |---|---|---|
 | API HTTP | `http://api.localhost:8080` | redireciona para HTTPS; use `curl --resolve api.localhost:8080:127.0.0.1` |
 | API HTTPS | `https://api.localhost:8443` | certificado self-signed (`curl -k --resolve api.localhost:8443:127.0.0.1`) |
-| Grafana | `http://localhost:3000` | `admin` / `admin`; datasources e dashboard provisionados |
+| Grafana (Ingress) | `https://grafana.localhost:8443` | Ingress `grafana.localhost`; TLS self-signed (`observability/grafana-tls`); use `curl -k --resolve grafana.localhost:8443:127.0.0.1` |
+| Grafana (port-forward) | `http://localhost:3000` | `admin` / `admin`; datasources e dashboard provisionados |
 | Prometheus | `http://localhost:9090` | targets, regras e alertas |
 | Alertmanager | `http://localhost:9093` | envia alertas por e-mail para o Mailpit |
 | Mailpit | `http://localhost:8025` | UI/API (`/api/v1/messages`) com SMTP em `1025` |
