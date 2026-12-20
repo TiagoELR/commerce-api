@@ -72,6 +72,19 @@ async def client(monkeypatch):
     await fake_redis.aclose()
 
 
+PUBLIC_WEBHOOK_IP = "93.184.216.34"
+
+
+@pytest.fixture(autouse=True)
+def public_webhook_dns(monkeypatch):
+    """Keep webhook URL validation hermetic: never depend on external DNS."""
+
+    async def resolve(_host: str, _port: int) -> list[str]:
+        return [PUBLIC_WEBHOOK_IP]
+
+    monkeypatch.setattr("app.services.webhooks._resolve_host", resolve)
+
+
 @pytest.fixture
 def outbox(monkeypatch) -> dict[str, str]:
     box: dict[str, str] = {}

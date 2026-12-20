@@ -211,8 +211,13 @@
   sessões revogadas;
   pedidos permanecem para obrigações fiscais e a ação é auditada
   (`account.deleted`).
-- Retenção administrativa via CronJob `cleanup` (`CLEANUP_*_DAYS`); defina
-  política para logs/traces e backups.
+- Retenção administrativa via CronJob `cleanup` em lotes
+  (`CLEANUP_BATCH_SIZE`, padrão 1000): tokens expirados e idempotency keys
+  (`CLEANUP_*_DAYS`), outbox entregue/morto, `payment_events`
+  (`CLEANUP_PAYMENT_EVENTS_DAYS`, 90 dias), `audit_logs`
+  (`CLEANUP_AUDIT_LOGS_DAYS`, 365 dias) e API keys expiradas/revogadas
+  (`CLEANUP_API_KEYS_DAYS`, 180 dias); defina política para logs/traces e
+  backups.
 - Backup criptografado e acesso auditado.
 
 ## Checklist antes do go-live

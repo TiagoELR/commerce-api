@@ -32,4 +32,7 @@ class OutboxMessage(UUIDPrimaryKeyMixin, Base):
     )
     processed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
-    __table_args__ = (Index("ix_outbox_messages_status_available_at", "status", "available_at"),)
+    __table_args__ = (
+        Index("ix_outbox_messages_status_available_at", "status", "available_at"),
+        Index("ix_outbox_messages_status_created_at", "status", "created_at"),
+    )

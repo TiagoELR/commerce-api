@@ -136,6 +136,27 @@ def test_staging_settings_reject_unsafe_values(overrides: dict[str, object], mes
         ("outbox_batch_size", 0, "OUTBOX_BATCH_SIZE and OUTBOX_MAX_ATTEMPTS"),
         ("outbox_max_attempts", 0, "OUTBOX_BATCH_SIZE and OUTBOX_MAX_ATTEMPTS"),
         ("outbox_poll_seconds", 0, "OUTBOX_POLL_SECONDS must be positive"),
+        (
+            "idempotency_in_progress_timeout_seconds",
+            0,
+            "IDEMPOTENCY_IN_PROGRESS_TIMEOUT_SECONDS must be positive",
+        ),
+        (
+            "db_prepared_statement_cache_size",
+            -1,
+            "DB_PREPARED_STATEMENT_CACHE_SIZE must be non-negative",
+        ),
+        ("db_statement_timeout_ms", -1, "DB_STATEMENT_TIMEOUT_MS must be non-negative"),
+        ("db_lock_timeout_ms", -1, "DB_LOCK_TIMEOUT_MS must be non-negative"),
+        (
+            "db_idle_in_transaction_timeout_ms",
+            -1,
+            "DB_IDLE_IN_TRANSACTION_TIMEOUT_MS must be non-negative",
+        ),
+        ("cleanup_payment_events_days", 0, "CLEANUP_PAYMENT_EVENTS_DAYS must be positive"),
+        ("cleanup_audit_logs_days", 0, "CLEANUP_AUDIT_LOGS_DAYS must be positive"),
+        ("cleanup_api_keys_days", 0, "CLEANUP_API_KEYS_DAYS must be positive"),
+        ("cleanup_batch_size", 0, "CLEANUP_BATCH_SIZE must be positive"),
         ("webhook_timeout_seconds", 0, "WEBHOOK_TIMEOUT_SECONDS must be positive"),
         ("webhook_max_attempts", 0, "WEBHOOK_MAX_ATTEMPTS must be positive"),
         (
@@ -165,6 +186,34 @@ def test_staging_settings_reject_unsafe_values(overrides: dict[str, object], mes
 def test_general_settings_validate_ranges(field: str, value: object, message: str) -> None:
     with pytest.raises(ValidationError, match=message):
         Settings(_env_file=None, environment="test", **{field: value})  # type: ignore[arg-type]
+
+
+def test_db_connect_args_disable_prepared_statement_caches_for_pgbouncer() -> None:
+    from app.db.session import build_connect_args
+
+    settings = Settings(
+        _env_file=None,
+        environment="test",
+        db_prepared_statement_cache_size=0,
+        db_statement_timeout_ms=15000,
+        db_lock_timeout_ms=5000,
+        db_idle_in_transaction_timeout_ms=60000,
+    )
+    assert build_connect_args(settings) == {
+        "prepared_statement_cache_size": 0,
+        "statement_cache_size": 0,
+        "server_settings": {
+            "statement_timeout": "15000",
+            "lock_timeout": "5000",
+            "idle_in_transaction_session_timeout": "60000",
+        },
+    }
+
+    defaults = Settings(_env_file=None, environment="test")
+    assert build_connect_args(defaults) == {
+        "prepared_statement_cache_size": 100,
+        "statement_cache_size": 100,
+    }
 
 
 def test_captcha_provider_requires_secret() -> None:

@@ -43,14 +43,6 @@ WEBHOOK_URL = "https://hooks.example.com/commerce"
 PUBLIC_WEBHOOK_IP = "93.184.216.34"
 
 
-@pytest.fixture(autouse=True)
-def public_webhook_dns(monkeypatch):
-    async def resolve(_host: str, _port: int) -> list[str]:
-        return [PUBLIC_WEBHOOK_IP]
-
-    monkeypatch.setattr("app.services.webhooks._resolve_host", resolve)
-
-
 class MockWebhookServer:
     """Capture outgoing requests and queue HTTP responses or transport errors."""
 

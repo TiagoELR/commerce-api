@@ -54,6 +54,14 @@ class Settings(BaseSettings):
     db_max_overflow: int = 20
     db_pool_recycle_seconds: int = 1800
     db_echo: bool = False
+    # Set to 0 in production when DATABASE_URL points at a transaction-pooling
+    # PgBouncer: both SQLAlchemy and asyncpg prepared statement caches must be
+    # disabled because a server connection can change between statements.
+    db_prepared_statement_cache_size: int = 100
+    # Optional PostgreSQL session timeouts (milliseconds); 0 leaves them unset.
+    db_statement_timeout_ms: int = 0
+    db_lock_timeout_ms: int = 0
+    db_idle_in_transaction_timeout_ms: int = 0
 
     redis_url: str = "redis://localhost:6379/0"
     rate_limit_enabled: bool = True
@@ -107,9 +115,16 @@ class Settings(BaseSettings):
     webhook_max_attempts: int = 5
     webhook_allow_private_networks: bool = False
     worker_metrics_port: int = 9100
+    # Checkout idempotency claims without a stored response older than this are
+    # considered abandoned and may be reclaimed by a retry.
+    idempotency_in_progress_timeout_seconds: int = 120
     cleanup_idempotency_days: int = 7
     cleanup_outbox_days: int = 30
     cleanup_cart_days: int = 30
+    cleanup_payment_events_days: int = 90
+    cleanup_audit_logs_days: int = 365
+    cleanup_api_keys_days: int = 180
+    cleanup_batch_size: int = 1000
     smtp_host: str = ""
     smtp_port: int = 587
     smtp_user: str = ""
@@ -178,10 +193,32 @@ class Settings(BaseSettings):
             raise ValueError("LOGIN_LOCKOUT_SECONDS must be positive")
         if self.max_request_body_bytes < 1:
             raise ValueError("MAX_REQUEST_BODY_BYTES must be positive")
+        if self.idempotency_in_progress_timeout_seconds < 1:
+            raise ValueError("IDEMPOTENCY_IN_PROGRESS_TIMEOUT_SECONDS must be positive")
         if self.api_key_default_ttl_days < 1:
             raise ValueError("API_KEY_DEFAULT_TTL_DAYS must be positive")
         if self.api_key_max_ttl_days < self.api_key_default_ttl_days:
             raise ValueError("API_KEY_MAX_TTL_DAYS must be >= API_KEY_DEFAULT_TTL_DAYS")
+        if self.db_prepared_statement_cache_size < 0:
+            raise ValueError("DB_PREPARED_STATEMENT_CACHE_SIZE must be non-negative")
+        for name in (
+            "db_statement_timeout_ms",
+            "db_lock_timeout_ms",
+            "db_idle_in_transaction_timeout_ms",
+        ):
+            if getattr(self, name) < 0:
+                raise ValueError(f"{name.upper()} must be non-negative")
+        for name in (
+            "cleanup_idempotency_days",
+            "cleanup_outbox_days",
+            "cleanup_cart_days",
+            "cleanup_payment_events_days",
+            "cleanup_audit_logs_days",
+            "cleanup_api_keys_days",
+            "cleanup_batch_size",
+        ):
+            if getattr(self, name) < 1:
+                raise ValueError(f"{name.upper()} must be positive")
         if self.jwt_keys:
             if self.jwt_active_kid not in self.jwt_keys:
                 raise ValueError("JWT_ACTIVE_KID must exist in JWT_KEYS")

@@ -32,7 +32,7 @@ from app.core.observability import annotate_current_span
 from app.db.uow import UnitOfWork
 from app.models.coupon import CouponRedemption
 from app.models.enums import CartStatus, OrderStatus, RefundStatus, WebhookEventType
-from app.models.idempotency import StockMovement
+from app.models.idempotency import IdempotencyKey, StockMovement
 from app.models.order import Order, OrderItem
 from app.models.refund import Refund
 from app.models.user import User
@@ -44,7 +44,7 @@ from app.payments.base import (
     RefundResult,
 )
 from app.payments.registry import configured_provider_name, get_payment_provider, get_provider_spec
-from app.schemas.order import OrderCreate, RefundCreate
+from app.schemas.order import OrderCreate, OrderCreated, RefundCreate
 from app.services import webhooks as webhook_service
 from app.services.coupons import validate_coupon
 
@@ -318,7 +318,13 @@ async def _restore_stock(uow: UnitOfWork, order: Order, reason: str) -> None:
         )
 
 
-async def create_order(uow: UnitOfWork, user: User, data: OrderCreate) -> tuple[Order, str | None]:
+async def create_order(
+    uow: UnitOfWork,
+    user: User,
+    data: OrderCreate,
+    *,
+    idempotency_record: IdempotencyKey | None = None,
+) -> tuple[Order, str | None]:
     cart = await uow.carts.get_active_for_user(user.id, lock=True)
     if cart is None or not cart.items:
         raise ConflictError("CART_EMPTY", "Cart is empty")
@@ -414,6 +420,13 @@ async def create_order(uow: UnitOfWork, user: User, data: OrderCreate) -> tuple[
         event=WebhookEventType.ORDER_CREATED,
         data=_order_event_payload(order),
     )
+    if idempotency_record is not None:
+        # Persist the replay response in the same transaction as the order so a
+        # crash can never leave a committed claim pointing at a missing order.
+        stored = OrderCreated.model_validate(order)
+        stored.payment_client_secret = intent.client_secret
+        idempotency_record.response_status = 201
+        idempotency_record.response_body = stored.model_dump(mode="json")
     await uow.commit()
     ORDERS_CREATED.labels(currency=order.currency).inc()
     ORDER_VALUE.labels(currency=order.currency).observe(float(total))

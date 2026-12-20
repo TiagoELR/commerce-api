@@ -46,6 +46,8 @@ class Cart(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             unique=True,
             postgresql_where=text("status = 'active'"),
         ),
+        Index("ix_carts_status_updated_at", "status", "updated_at"),
+        Index("ix_carts_status_created_at", "status", "created_at"),
     )
 
 

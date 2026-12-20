@@ -1,5 +1,6 @@
-# Retention job: expired tokens, idempotency keys, abandoned carts and
-# delivered/dead outbox rows. Safe to run concurrently with the API/worker.
+# Retention job: expired tokens, idempotency keys, abandoned carts, delivered
+# or dead outbox rows, old payment events, audit logs and revoked/expired API
+# keys (batched deletes). Safe to run concurrently with the API/worker.
 apiVersion: batch/v1
 kind: CronJob
 metadata:

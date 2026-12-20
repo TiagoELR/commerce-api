@@ -27,4 +27,7 @@ class WebhookEndpoint(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         Boolean, nullable=False, default=True, server_default="true"
     )
 
-    __table_args__ = (Index("ix_webhook_endpoints_user_active", "user_id", "active"),)
+    __table_args__ = (
+        Index("ix_webhook_endpoints_user_active", "user_id", "active"),
+        Index("ix_webhook_endpoints_events_gin", "events", postgresql_using="gin"),
+    )

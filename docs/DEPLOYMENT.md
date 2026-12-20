@@ -43,9 +43,16 @@ kubectl kustomize deploy/k8s/overlays/production | kubectl apply --dry-run=serve
 > cert-manager, Kyverno (assinatura cosign/registries), CloudNativePG,
 > Alertmanager e segredo do PgBouncer em `deploy/k8s/examples/`. O overlay de
 > produção inclui PgBouncer (`pgbouncer:6432`, requer o Secret
-> `pgbouncer-secrets` e `DATABASE_URL` apontando para ele). O overlay
-> `deploy/k8s/overlays/staging` usa `ENVIRONMENT=staging`, 2 réplicas e
-> `ADMIN_MFA_REQUIRED=true`.
+> `pgbouncer-secrets` e `DATABASE_URL` apontando para ele). Com o pooler em
+> transaction pooling, o patch de produção define
+> `DB_PREPARED_STATEMENT_CACHE_SIZE=0` (desliga os caches do SQLAlchemy e do
+> asyncpg) e o manifest do PgBouncer usa `MAX_PREPARED_STATEMENTS=0`,
+> `IGNORE_STARTUP_PARAMETERS=extra_float_digits` e `emptyDir` graváveis em
+> `/etc/pgbouncer` e `/tmp` (root filesystem read-only). Timeouts de sessão
+> opcionais em milissegundos podem ser ligados via `DB_STATEMENT_TIMEOUT_MS`,
+> `DB_LOCK_TIMEOUT_MS` e `DB_IDLE_IN_TRANSACTION_TIMEOUT_MS` (`0` desabilita).
+> O overlay `deploy/k8s/overlays/staging` usa `ENVIRONMENT=staging`, 2 réplicas
+> e `ADMIN_MFA_REQUIRED=true`.
 
 ## 2. Banco e migrações
 
@@ -94,10 +101,20 @@ de 30 s para drenar conexões. O readiness só libera tráfego com Postgres OK.
 
 O `commerce-worker` consome o outbox de e-mail (`EMAIL_DELIVERY=outbox`), expõe
 métricas em `:9100/metrics` e pode rodar com várias réplicas: o claim usa
-`FOR UPDATE SKIP LOCKED`. O `CronJob commerce-cleanup` roda diariamente às 03:00
-UTC (`python -m app.cli cleanup`) para aplicar a retenção. Falhas transitórias
-de lote são logadas e o loop continua no próximo poll; o shutdown isola erros
-de flush do OTel/Sentry, Redis e engine para não mascarar o encerramento.
+`FOR UPDATE SKIP LOCKED`. Mensagens em `processing` com lease vencido voltam a
+`pending`; se já esgotaram `max_attempts`, viram `failed` (dead-letter) com
+`processed_at`/`last_error`, e o retry administrativo usa `FOR UPDATE` com
+auditoria no mesmo commit. O `CronJob commerce-cleanup` roda diariamente às
+03:00 UTC (`python -m app.cli cleanup`) para aplicar a retenção em lotes
+(`CLEANUP_BATCH_SIZE`, padrão 1000, commit por lote): tokens expirados,
+idempotency keys (`CLEANUP_IDEMPOTENCY_DAYS`), outbox entregue/morto
+(`CLEANUP_OUTBOX_DAYS`), `payment_events` (`CLEANUP_PAYMENT_EVENTS_DAYS`, 90
+dias), `audit_logs` (`CLEANUP_AUDIT_LOGS_DAYS`, 365 dias), API keys expiradas
+ou revogadas (`CLEANUP_API_KEYS_DAYS`, 180 dias) e carrinhos abandonados
+(`CLEANUP_CART_DAYS`); todos os settings de retenção são validados positivos no
+startup. Falhas transitórias de lote são logadas e o loop continua no próximo
+poll; o shutdown isola erros de flush do OTel/Sentry, Redis e engine para não
+mascarar o encerramento.
 
 O checkout, o cancelamento e o reembolso aplicam
 `PAYMENT_PROVIDER_TIMEOUT_SECONDS` (padrão 10 s no ConfigMap) às chamadas ao
@@ -113,7 +130,10 @@ secret) e `PAYMENT_PROVIDER_OPTIONS` no Secret com
 Staging e produção validam no startup que `PAYMENT_WEBHOOK_SECRET` tem ≥32
 caracteres, CORS usa apenas HTTPS sem wildcard, `EMAIL_DELIVERY=outbox`,
 `RATE_LIMIT_ENABLED=true` e `ADMIN_MFA_REQUIRED=true`; produção também recusa
-`PAYMENT_PROVIDER=fake`.
+`PAYMENT_PROVIDER=fake`. O checkout mantém o pedido e a resposta de replay de
+`Idempotency-Key` no mesmo commit; claims em andamento frescas retornam `409
+IDEMPOTENCY_REQUEST_IN_PROGRESS` e podem ser recuperadas após
+`IDEMPOTENCY_IN_PROGRESS_TIMEOUT_SECONDS` (padrão 120 s).
 
 ## 5. Verificação pós-deploy
 

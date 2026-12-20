@@ -39,4 +39,5 @@ class Refund(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         UniqueConstraint("provider", "reference", name="uq_refunds_provider_reference"),
         UniqueConstraint("order_id", "idempotency_key", name="uq_refunds_order_idempotency"),
         Index("ix_refunds_order_created", "order_id", "created_at"),
+        Index("ix_refunds_order_status", "order_id", "status"),
     )

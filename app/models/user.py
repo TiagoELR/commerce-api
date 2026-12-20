@@ -88,7 +88,10 @@ class RefreshToken(UUIDPrimaryKeyMixin, Base):
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
 
-    __table_args__ = (Index("ix_refresh_tokens_user_family", "user_id", "family_id"),)
+    __table_args__ = (
+        Index("ix_refresh_tokens_user_family", "user_id", "family_id"),
+        Index("ix_refresh_tokens_expires_at", "expires_at"),
+    )
 
 
 class EmailVerificationToken(UUIDPrimaryKeyMixin, Base):
@@ -104,6 +107,8 @@ class EmailVerificationToken(UUIDPrimaryKeyMixin, Base):
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
 
+    __table_args__ = (Index("ix_email_verification_tokens_expires_at", "expires_at"),)
+
 
 class PasswordResetToken(UUIDPrimaryKeyMixin, Base):
     __tablename__ = "password_reset_tokens"
@@ -117,3 +122,5 @@ class PasswordResetToken(UUIDPrimaryKeyMixin, Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
+
+    __table_args__ = (Index("ix_password_reset_tokens_expires_at", "expires_at"),)

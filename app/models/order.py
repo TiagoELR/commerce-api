@@ -16,6 +16,7 @@ from sqlalchemy import (
     String,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -50,7 +51,7 @@ class Order(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
     shipping_address: Mapped[dict[str, Any]] = mapped_column(nullable=False)
     payment_provider: Mapped[str] = mapped_column(String(32), nullable=False)
-    payment_reference: Mapped[str | None] = mapped_column(String(120), index=True)
+    payment_reference: Mapped[str | None] = mapped_column(String(120))
     paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     refunded_amount: Mapped[Decimal] = mapped_column(
@@ -64,7 +65,17 @@ class Order(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         lazy="selectin",
     )
 
-    __table_args__ = (Index("ix_orders_user_created", "user_id", "created_at"),)
+    __table_args__ = (
+        Index("ix_orders_user_created", "user_id", "created_at"),
+        Index("ix_orders_created_at", "created_at"),
+        Index("ix_orders_status_created_at", "status", "created_at"),
+        Index(
+            "uq_orders_payment_reference",
+            "payment_reference",
+            unique=True,
+            postgresql_where=text("payment_reference IS NOT NULL"),
+        ),
+    )
 
 
 class OrderItem(UUIDPrimaryKeyMixin, Base):
@@ -97,4 +108,5 @@ class PaymentEvent(UUIDPrimaryKeyMixin, Base):
 
     __table_args__ = (
         UniqueConstraint("provider", "event_id", name="uq_payment_events_provider_event"),
+        Index("ix_payment_events_processed_at", "processed_at"),
     )

@@ -9,6 +9,9 @@ data:
   # Admins must enroll TOTP (/api/v1/auth/mfa/setup + /mfa/enable) before
   # calling administrative endpoints.
   ADMIN_MFA_REQUIRED: "true"
+  # DATABASE_URL points at the PgBouncer pooler in this overlay: disable both
+  # SQLAlchemy and asyncpg prepared-statement caches for transaction pooling.
+  DB_PREPARED_STATEMENT_CACHE_SIZE: "0"
   # Optional bot protection; when enabled, provide CAPTCHA_SECRET in the Secret.
   # CAPTCHA_PROVIDER: "turnstile"
   # Additional JWT signing keys / active kid belong in the Secret:

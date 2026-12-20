@@ -146,7 +146,8 @@ contador.
 | 401 | `INVALID_SIGNATURE` | HMAC inválido |
 | 409 | `ORDER_NOT_REFUNDABLE` | Pedido ainda não pago, já totalmente reembolsado, saldo reservado por `pending` ou estado inelegível |
 | 409 | `REFUND_AMOUNT_EXCEEDS_REMAINING` | Valor solicitado maior que `total - refunded_amount - pending` |
-| 409 | `IDEMPOTENCY_KEY_REUSED` | Mesmo `Idempotency-Key` de reembolso reutilizado com valor diferente |
+| 409 | `IDEMPOTENCY_KEY_REUSED` | Mesmo `Idempotency-Key` de checkout ou reembolso reutilizado com payload/valor diferente |
+| 409 | `IDEMPOTENCY_REQUEST_IN_PROGRESS` | Outra requisição com o mesmo `Idempotency-Key` ainda está em andamento (claim sem resposta fresca; após `IDEMPOTENCY_IN_PROGRESS_TIMEOUT_SECONDS` pode ser recuperada) |
 | 409 | `REFUND_ENDPOINT_REQUIRED` | `PATCH /admin/orders/{id}/status` tentou definir `refunded` diretamente |
 | 409 | `INVALID_REFUND_AMOUNT` | Valor de reembolso calculado não é positivo (defesa adicional) |
 | 503 | `PAYMENT_PROVIDER_NOT_CONFIGURED` | Provider selecionado sem opções obrigatórias (ex.: `api_key` do Stripe) ou tolerância inválida |

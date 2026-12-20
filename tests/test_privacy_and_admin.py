@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import UTC, datetime
 
 from httpx import AsyncClient
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.audit import AuditLog
@@ -159,3 +160,41 @@ async def test_admin_outbox_dead_letter_listing_and_retry(
     )
     assert bad_topic.status_code == 400
     assert bad_topic.json()["code"] == "UNKNOWN_OUTBOX_TOPIC"
+
+
+async def test_admin_outbox_retry_locks_row_and_audits_atomically(
+    client: AsyncClient, outbox: dict[str, str], db: AsyncSession
+) -> None:
+    admin = await admin_tokens(client, outbox, db)
+    headers = auth_headers(admin)
+    dead = OutboxMessage(
+        topic="email.verification",
+        payload={"to": "race-dead@example.com", "token": "x" * 32},
+        status="failed",
+        attempts=5,
+        max_attempts=5,
+        last_error="SMTP down",
+        available_at=datetime.now(UTC),
+    )
+    db.add(dead)
+    await db.commit()
+    dead_id = dead.id
+
+    responses = await asyncio.gather(
+        client.post(f"{API}/admin/outbox/dead-letters/{dead_id}/retry", headers=headers),
+        client.post(f"{API}/admin/outbox/dead-letters/{dead_id}/retry", headers=headers),
+    )
+    assert sorted(r.status_code for r in responses) == [200, 409]
+    rejected = next(r for r in responses if r.status_code == 409)
+    assert rejected.json()["code"] == "OUTBOX_MESSAGE_NOT_FAILED"
+
+    db.expire_all()
+    audits = await db.scalar(
+        select(func.count())
+        .select_from(AuditLog)
+        .where(
+            AuditLog.action == "outbox.requeued",
+            AuditLog.resource_id == str(dead_id),
+        )
+    )
+    assert audits == 1

@@ -77,6 +77,14 @@ spec:
               value: DISCARD ALL
             - name: AUTH_TYPE
               value: scram-sha-256
+            # Keep clients' unnamed/simple protocol path compatible with
+            # transaction pooling; the API also disables both statement caches.
+            - name: IGNORE_STARTUP_PARAMETERS
+              value: extra_float_digits
+            - name: MAX_PREPARED_STATEMENTS
+              value: "0"
+            - name: UNIX_SOCKET_DIR
+              value: /tmp
             - name: DB_USER
               valueFrom:
                 secretKeyRef:
@@ -109,6 +117,20 @@ spec:
             readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
+          volumeMounts:
+            # The image entrypoint generates pgbouncer.ini/userlist.txt here
+            # and PgBouncer may create its unix socket under /tmp.
+            - name: pgbouncer-config
+              mountPath: /etc/pgbouncer
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: pgbouncer-config
+          emptyDir:
+            sizeLimit: 16Mi
+        - name: tmp
+          emptyDir:
+            sizeLimit: 16Mi
       topologySpreadConstraints:
         - maxSkew: 1
           topologyKey: kubernetes.io/hostname

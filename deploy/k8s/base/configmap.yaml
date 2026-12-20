@@ -11,6 +11,8 @@ data:
   DB_POOL_SIZE: "10"
   DB_MAX_OVERFLOW: "20"
   DB_POOL_RECYCLE_SECONDS: "1800"
+  # Production overlay sets this to 0 behind PgBouncer transaction pooling.
+  DB_PREPARED_STATEMENT_CACHE_SIZE: "100"
   RATE_LIMIT_ENABLED: "true"
   RATE_LIMIT_GENERAL_LIMIT: "300"
   RATE_LIMIT_GENERAL_WINDOW_SECONDS: "60"
@@ -45,9 +47,14 @@ data:
   WEBHOOK_MAX_ATTEMPTS: "5"
   WEBHOOK_ALLOW_PRIVATE_NETWORKS: "false"
   WORKER_METRICS_PORT: "9100"
+  IDEMPOTENCY_IN_PROGRESS_TIMEOUT_SECONDS: "120"
   CLEANUP_IDEMPOTENCY_DAYS: "7"
   CLEANUP_OUTBOX_DAYS: "30"
   CLEANUP_CART_DAYS: "30"
+  CLEANUP_PAYMENT_EVENTS_DAYS: "90"
+  CLEANUP_AUDIT_LOGS_DAYS: "365"
+  CLEANUP_API_KEYS_DAYS: "180"
+  CLEANUP_BATCH_SIZE: "1000"
   # Keep in sync with your real origins; JSON array.
   CORS_ORIGINS: '["https://www.example.com"]'
   # Must include the host used in Ingress and in probe Host headers.

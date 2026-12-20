@@ -86,8 +86,12 @@ async def old_endpoint() -> OldSchema: ...
 - IDs são UUID; dinheiro é string decimal (`NUMERIC(12,2)`); timestamps são
   ISO-8601 UTC.
 - Paginação usa o envelope `{items,total,limit,offset}` (`app/schemas/common.py`).
-- Idempotência: `Idempotency-Key` no checkout; webhooks deduplicados por
-  `(provider, event_id)`.
+- Idempotência: `Idempotency-Key` no checkout (normalizada com trim; replay
+  devolve o `201` armazenado na mesma transação do pedido; claim em andamento
+  fresca retorna `409 IDEMPOTENCY_REQUEST_IN_PROGRESS` e claims abandonadas
+  após `IDEMPOTENCY_IN_PROGRESS_TIMEOUT_SECONDS`, padrão 120 s, podem ser
+  recuperadas por nova tentativa; payload divergente retorna `409
+  IDEMPOTENCY_KEY_REUSED`); webhooks deduplicados por `(provider, event_id)`.
 - Autenticação de usuário/sessão: `Authorization: Bearer <access>`; access
   tokens são JWT com `kid` obrigatório (rotação de chaves) e claim `sv` ligada
   a `users.session_version` (troca/reset de senha revoga access tokens na hora,
@@ -196,8 +200,10 @@ async def old_endpoint() -> OldSchema: ...
   `min(2^attempts, 300)` até `WEBHOOK_MAX_ATTEMPTS` (padrão 5) e depois move
   para dead-letter. Administradores listam em
   `GET /api/v1/admin/outbox/dead-letters` e reprocessam via
-  `POST /api/v1/admin/outbox/dead-letters/{id}/retry` (zera tentativas,
-  auditoria `outbox.requeued`). Endpoint desativado/removido após o enqueue
+  `POST /api/v1/admin/outbox/dead-letters/{id}/retry` (trava a linha com
+  `FOR UPDATE`, zera tentativas e grava a auditoria `outbox.requeued` no mesmo
+  commit; repetição concorrente retorna `409 OUTBOX_MESSAGE_NOT_FAILED`).
+  Endpoint desativado/removido após o enqueue
   faz a entrega ser ignorada sem erro. Recursos de gestão continuam exclusivos
   de JWT; `X-API-Key` não acessa webhooks.
 

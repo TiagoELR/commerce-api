@@ -11,9 +11,12 @@ from sqlalchemy import select, update
 
 from app.core.config import get_settings
 from app.db.session import SessionFactory
+from app.models.api_key import ApiKey
+from app.models.audit import AuditLog
 from app.models.cart import Cart
 from app.models.enums import CartStatus
 from app.models.idempotency import IdempotencyKey
+from app.models.order import PaymentEvent
 from app.models.outbox import OutboxMessage
 from app.models.user import (
     EmailVerificationToken,
@@ -21,7 +24,7 @@ from app.models.user import (
     RefreshToken,
     User,
 )
-from app.repositories.outbox import FAILED, PENDING, SENT, OutboxRepository
+from app.repositories.outbox import FAILED, PENDING, PROCESSING, SENT, OutboxRepository
 from app.services.maintenance import run_cleanup
 from app.services.outbox import (
     TOPIC_RECOVERY,
@@ -196,6 +199,57 @@ async def test_stale_processing_messages_are_requeued(outbox_delivery: None) -> 
     assert refreshed.status == SENT
 
 
+async def test_expired_lease_is_reclaimed_without_doubling_timeout(
+    outbox_delivery: None,
+) -> None:
+    async with SessionFactory() as session:
+        repo = OutboxRepository(session)
+        message = await repo.enqueue(
+            topic=TOPIC_VERIFICATION,
+            payload={"to": "expired-lease@example.com", "token": "t"},
+        )
+        await session.commit()
+        message.status = PROCESSING
+        message.attempts = 1
+        # Lease expired one second ago: the old cutoff subtracted the visibility
+        # timeout again and would wait almost 2x the configured timeout.
+        message.available_at = datetime.now(UTC) - timedelta(seconds=1)
+        await session.commit()
+        message_id = message.id
+
+    assert await dispatch_batch() == 1
+    async with SessionFactory() as session:
+        refreshed = await session.get(OutboxMessage, message_id)
+    assert refreshed is not None
+    assert refreshed.status == SENT
+    assert refreshed.attempts == 2
+
+
+async def test_stale_processing_message_with_exhausted_attempts_dead_letters() -> None:
+    async with SessionFactory() as session:
+        repo = OutboxRepository(session)
+        message = await repo.enqueue(
+            topic=TOPIC_VERIFICATION,
+            payload={"to": "poison@example.com", "token": "t"},
+            max_attempts=2,
+        )
+        await session.commit()
+        message.status = PROCESSING
+        message.attempts = 2
+        message.available_at = datetime.now(UTC) - timedelta(seconds=1)
+        await session.commit()
+        message_id = message.id
+
+    assert await dispatch_batch() == 0
+    async with SessionFactory() as session:
+        stale = await session.get(OutboxMessage, message_id)
+    assert stale is not None
+    assert stale.status == FAILED
+    assert stale.processed_at is not None
+    assert stale.last_error == "worker lease expired after max attempts"
+    assert await dispatch_batch() == 0
+
+
 async def test_cleanup_prunes_old_rows(outbox_delivery: None) -> None:
     now = datetime.now(UTC)
     old = now - timedelta(days=60)
@@ -244,6 +298,57 @@ async def test_cleanup_prunes_old_rows(outbox_delivery: None) -> None:
                     status=PENDING,
                     created_at=old,
                 ),
+                PaymentEvent(
+                    provider="fake",
+                    event_id="evt_old",
+                    payload={},
+                    processed_at=now - timedelta(days=120),
+                ),
+                PaymentEvent(
+                    provider="fake",
+                    event_id="evt_fresh",
+                    payload={},
+                    processed_at=now - timedelta(days=1),
+                ),
+                AuditLog(
+                    actor_id=user.id,
+                    action="old.action",
+                    resource_type="order",
+                    details={},
+                    created_at=now - timedelta(days=400),
+                ),
+                AuditLog(
+                    actor_id=user.id,
+                    action="fresh.action",
+                    resource_type="order",
+                    details={},
+                    created_at=now - timedelta(days=1),
+                ),
+                ApiKey(
+                    user_id=user.id,
+                    name="expired",
+                    prefix="cmk_test_expired",
+                    key_hash="e" * 64,
+                    scopes=[],
+                    expires_at=now - timedelta(days=200),
+                ),
+                ApiKey(
+                    user_id=user.id,
+                    name="revoked",
+                    prefix="cmk_test_revoked",
+                    key_hash="f" * 64,
+                    scopes=[],
+                    expires_at=now + timedelta(days=90),
+                    revoked_at=now - timedelta(days=200),
+                ),
+                ApiKey(
+                    user_id=user.id,
+                    name="fresh",
+                    prefix="cmk_test_fresh",
+                    key_hash="a" * 63 + "1",
+                    scopes=[],
+                    expires_at=now + timedelta(days=90),
+                ),
                 Cart(
                     user_id=user.id,
                     status=CartStatus.ACTIVE,
@@ -259,6 +364,9 @@ async def test_cleanup_prunes_old_rows(outbox_delivery: None) -> None:
         "email_verification_tokens": 1,
         "password_reset_tokens": 1,
         "refresh_tokens": 1,
+        "payment_events": 1,
+        "audit_logs": 1,
+        "api_keys": 2,
         "idempotency_keys": 1,
         "outbox_messages": 1,
         "carts_abandoned": 1,
@@ -268,8 +376,14 @@ async def test_cleanup_prunes_old_rows(outbox_delivery: None) -> None:
     async with SessionFactory() as session:
         remaining_outbox = list((await session.scalars(select(OutboxMessage))).all())
         remaining_carts = list((await session.scalars(select(Cart))).all())
+        remaining_events = list((await session.scalars(select(PaymentEvent))).all())
+        remaining_audit = list((await session.scalars(select(AuditLog))).all())
+        remaining_keys = list((await session.scalars(select(ApiKey))).all())
     assert [m.status for m in remaining_outbox] == [PENDING]
     assert remaining_carts == []
+    assert [event.event_id for event in remaining_events] == ["evt_fresh"]
+    assert [log.action for log in remaining_audit] == ["fresh.action"]
+    assert [key.name for key in remaining_keys] == ["fresh"]
 
 
 async def test_cleanup_keeps_fresh_rows() -> None:
@@ -278,11 +392,46 @@ async def test_cleanup_keeps_fresh_rows() -> None:
         "email_verification_tokens": 0,
         "password_reset_tokens": 0,
         "refresh_tokens": 0,
+        "payment_events": 0,
+        "audit_logs": 0,
+        "api_keys": 0,
         "idempotency_keys": 0,
         "outbox_messages": 0,
         "carts_abandoned": 0,
         "empty_carts_deleted": 0,
     }
+
+
+async def test_cleanup_deletes_in_batches(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = datetime.now(UTC)
+    old = now - timedelta(days=60)
+    monkeypatch.setattr(get_settings(), "cleanup_batch_size", 1)
+    async with SessionFactory() as session:
+        user = User(
+            email="batched-cleanup@example.com",
+            hashed_password="x",
+            full_name="Batched Cleanup",
+        )
+        session.add(user)
+        await session.flush()
+        session.add_all(
+            [
+                IdempotencyKey(
+                    user_id=user.id,
+                    key=f"old-key-{index}",
+                    request_hash=f"{index}" * 64,
+                    created_at=old,
+                )
+                for index in range(3)
+            ]
+        )
+        await session.commit()
+
+    summary = await run_cleanup(now=now)
+    assert summary["idempotency_keys"] == 3
+    async with SessionFactory() as session:
+        remaining = list((await session.scalars(select(IdempotencyKey))).all())
+    assert remaining == []
 
 
 async def test_worker_once_drains_and_exits(monkeypatch) -> None:

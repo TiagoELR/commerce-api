@@ -121,7 +121,12 @@ ao SLO de 500 ms).
 3. Verifique se há migração/backup ou pico de checkout; reduza tráfego via
    rate limit/feature flag se necessário.
 4. Em produção com PgBouncer, valide `DEFAULT_POOL_SIZE`/pool mode e se a
-   `DATABASE_URL` aponta para `pgbouncer:6432`.
+   `DATABASE_URL` aponta para `pgbouncer:6432`. Em transaction pooling, confirme
+   `DB_PREPARED_STATEMENT_CACHE_SIZE=0` na API (caches do SQLAlchemy e asyncpg
+   desligados) e `MAX_PREPARED_STATEMENTS=0` no PgBouncer; caches ligados atrás
+   do pooler causam erros intermitentes de prepared statement. Verifique também
+   se `/etc/pgbouncer` e `/tmp` estão graváveis (`emptyDir`) e o volume do
+   PgBouncer em `Ready`.
 5. Ajuste `DB_POOL_SIZE`/`DB_MAX_OVERFLOW` com cautela (pods × pool deve ficar
    abaixo de `max_connections`) e reinicie o rollout.
 
@@ -221,8 +226,10 @@ terminaram em `retry` ou `failed` nos últimos 10 min.
 3. Corrija a causa (ex.: segredo SMTP, liberar egress porta 587/1025), depois
    reprocesse:
    `POST /api/v1/admin/outbox/dead-letters/{id}/retry`.
-   O retry zera `attempts` e devolve a mensagem para `pending`; o worker a
-   reivindica no próximo poll.
+   O retry trava a linha (`FOR UPDATE`), zera `attempts`, devolve a mensagem
+   para `pending` e registra a auditoria `outbox.requeued` no mesmo commit; o
+   worker a reivindica no próximo poll. Repetições concorrentes recebem `409
+   OUTBOX_MESSAGE_NOT_FAILED`.
 4. Se o volume for grande, avalie o impacto (e-mails de verificação/reset
    atrasados) e comunique o suporte; monitore `commerce_outbox_messages_total`.
 5. Em caso de SMTP instável recorrente, valide throttle/timeout e o circuit
@@ -237,8 +244,11 @@ terminaram em `retry` ou `failed` nos últimos 10 min.
    `kubectl -n commerce get deploy commerce-worker` e
    `curl -fsS localhost:9100/metrics | grep commerce_outbox_backlog`.
 2. Compare `pending` com `processing`: `processing` alto e estável sugere
-   mensagens presas (worker travado/visibility timeout); aguarde
-   `OUTBOX_VISIBILITY_TIMEOUT_SECONDS` ou reinicie o worker com rollout.
+   mensagens presas (worker travado/visibility timeout). O lease vence quando
+   `available_at <= now` (sem espera duplicada); mensagens que já atingiram
+   `max_attempts` viram `failed` automaticamente (poison-pill protection) e
+   devem ser tratadas via `CommerceApiOutboxDeadLetters`. Caso contrário,
+   aguarde o lease ou reinicie o worker com rollout.
 3. Verifique logs `worker_batch_failed`/`outbox_delivery_failed`, latência de
    SMTP/webhooks e `CommerceApiWebhookDeliveryLatency`.
 4. Se o volume for sazonal, escale as réplicas do worker ou reduza

@@ -5,6 +5,8 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import uuid
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 from httpx import AsyncClient
@@ -12,7 +14,9 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.catalog import Product
+from app.models.idempotency import IdempotencyKey
 from app.models.order import Order
+from app.schemas.order import OrderCreate
 from tests.helpers import API, admin_tokens, auth_headers, register_and_login
 
 WEBHOOK_SECRET = "test-webhook-secret"
@@ -180,6 +184,87 @@ async def test_idempotent_checkout(
     )
     assert response.status_code == 409
     assert response.json()["code"] == "IDEMPOTENCY_KEY_REUSED"
+
+
+async def test_idempotency_key_is_normalized_and_response_stored_atomically(
+    client: AsyncClient, outbox: dict[str, str], db: AsyncSession
+) -> None:
+    admin = auth_headers(await admin_tokens(client, outbox, db))
+    product = await _create_product(client, admin, stock=5)
+    customer = auth_headers(await register_and_login(client, outbox, "idem-atomic@example.com"))
+    await _add_to_cart(client, customer, product["id"], 1)
+
+    first = await _checkout(client, customer, idempotency_key="  atomic-key  ")
+    replay = await _checkout(client, customer, idempotency_key="atomic-key")
+    assert first["id"] == replay["id"]
+
+    db.expire_all()
+    record = await db.scalar(select(IdempotencyKey).where(IdempotencyKey.key == "atomic-key"))
+    assert record is not None
+    assert record.response_status == 201
+    assert record.response_body is not None
+    assert record.response_body["id"] == first["id"]
+    assert record.response_body["payment_client_secret"] == first["payment_client_secret"]
+
+
+async def test_stale_in_progress_claim_is_reclaimed_but_fresh_claim_conflicts(
+    client: AsyncClient, outbox: dict[str, str], db: AsyncSession
+) -> None:
+    admin = auth_headers(await admin_tokens(client, outbox, db))
+    product = await _create_product(client, admin, stock=5)
+    customer = auth_headers(await register_and_login(client, outbox, "idem-stale@example.com"))
+    await _add_to_cart(client, customer, product["id"], 1)
+    me = await client.get(f"{API}/users/me", headers=customer)
+    user_id = uuid.UUID(me.json()["id"])
+
+    payload = OrderCreate.model_validate(
+        {
+            "shipping_address": {
+                "recipient": "Test Customer",
+                "line1": "Rua A, 1",
+                "city": "Sao Paulo",
+                "state": "SP",
+                "postal_code": "01000-000",
+                "country": "BR",
+            },
+            "coupon_code": None,
+        }
+    )
+    request_hash = hashlib.sha256(payload.model_dump_json().encode("utf-8")).hexdigest()
+    claim = IdempotencyKey(
+        user_id=user_id,
+        key="stale-checkout",
+        request_hash=request_hash,
+        created_at=datetime.now(UTC),
+    )
+    db.add(claim)
+    await db.commit()
+
+    fresh = await client.post(
+        f"{API}/orders",
+        headers={**customer, "Idempotency-Key": "stale-checkout"},
+        json=payload.model_dump(mode="json"),
+    )
+    assert fresh.status_code == 409
+    assert fresh.json()["code"] == "IDEMPOTENCY_REQUEST_IN_PROGRESS"
+
+    claim.created_at = datetime.now(UTC) - timedelta(hours=1)
+    await db.commit()
+
+    retried = await client.post(
+        f"{API}/orders",
+        headers={**customer, "Idempotency-Key": "stale-checkout"},
+        json=payload.model_dump(mode="json"),
+    )
+    assert retried.status_code == 201, retried.text
+    order_id = retried.json()["id"]
+
+    db.expire_all()
+    stored = await db.scalar(select(IdempotencyKey).where(IdempotencyKey.key == "stale-checkout"))
+    assert stored is not None
+    assert stored.response_status == 201
+    assert stored.response_body is not None
+    assert stored.response_body["id"] == order_id
 
 
 async def test_insufficient_stock_and_cancel_restores(

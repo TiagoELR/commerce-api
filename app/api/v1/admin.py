@@ -385,7 +385,7 @@ async def retry_outbox_dead_letter(
     uow: Uow,
     request: Request,
 ) -> OutboxMessageRead:
-    message = await uow.outbox.get(message_id)
+    message = await uow.outbox.get_for_update(message_id)
     if message is None:
         raise NotFoundError("OUTBOX_MESSAGE_NOT_FOUND", "Outbox message not found")
     if message.status != FAILED:

@@ -107,7 +107,7 @@ make test        # ou: uv run pytest -q
 make cov         # cobertura com gate de 70%
 ```
 
-Cobertura atual (284 testes, ~97% de cobertura de branches): fluxo de
+Cobertura atual (300 testes, ~97% de cobertura de branches): fluxo de
 cadastro/verificação/reenvio/login, rotação e reuso de refresh, rotação de
 chaves JWT (`kid` obrigatório, rejeição sem `kid`), revogação de access tokens
 por `session_version`, logout com denylist, reset de senha (tokens pendentes
@@ -133,7 +133,12 @@ payloads inválidos no outbox, reembolsos totais/parciais com auditoria/eventos/
 métricas e reconciliação por webhook, e adapter Stripe (contrato HTTP,
 assinatura `Stripe-Signature`, normalização de eventos, opções do registry e
 fluxo e2e checkout → webhook → reembolso), webhooks com DNS pin/Host/SNI e
-proteção contra rebinding.
+proteção contra rebinding, idempotência atômica de checkout (resposta gravada
+no mesmo commit, normalização da chave, reclaim de claim stale vs 409 de claim
+em andamento), lease/poison-pill do outbox e retry concorrente de dead-letter
+com lock + auditoria atômica, purges em lote de retenção (`payment_events`,
+`audit_logs`, `api_keys` expiradas/revogadas), validação de settings de banco e
+`build_connect_args` para PgBouncer.
 
 ## Testes de carga
 
@@ -290,8 +295,12 @@ e reconciliação de webhooks em [`docs/PAYMENTS.md`](docs/PAYMENTS.md).
   `SELECT ... FOR UPDATE` em ordem determinística antes do checkout.
 - **Refresh rotation com reuse detection**: reutilizar um token revogado revoga
   toda a família. Access tokens revogados vão para denylist no Redis até expirar.
-- **Idempotência**: `Idempotency-Key` no checkout grava a resposta e impede
-  pedidos duplicados; webhooks têm unicidade por `(provider, event_id)`.
+- **Idempotência**: `Idempotency-Key` no checkout (normalizada com `strip()`)
+  é reivindicada com `INSERT ... ON CONFLICT DO NOTHING`, grava a resposta
+  `201` na mesma transação do pedido e devolve o replay; claims em andamento
+  frescas retornam `409 IDEMPOTENCY_REQUEST_IN_PROGRESS` e claims abandonadas
+  além de `IDEMPOTENCY_IN_PROGRESS_TIMEOUT_SECONDS` (120 s) são recuperadas por
+  `DELETE` condicional. Webhooks têm unicidade por `(provider, event_id)`.
 - **Pagamentos plugáveis**: contrato tipado com eventos canônicos, capacidades
   e registro por plugin (`app/payments/registry.py`). O provider `fake` assina
   webhooks com HMAC-SHA256 e serve de referência; o adapter `stripe` usa a API
@@ -336,7 +345,11 @@ payload em `outbox_messages`; o `commerce-worker` entrega com até 5 tentativas
 (backoff `2^n`, teto de 5 min) e marca `failed` ao esgotar. Webhooks de saída
 usam o mesmo worker/outbox (tópico `webhook.delivery`), com timeout
 `WEBHOOK_TIMEOUT_SECONDS` e orçamento `WEBHOOK_MAX_ATTEMPTS`. Mensagens presas
-em `processing` (worker morto) voltam para `pending` após o visibility timeout.
+em `processing` (worker morto) voltam para `pending` quando o lease em
+`available_at` vence; se já esgotaram `max_attempts`, viram dead-letter
+(`failed`, `processed_at`, `last_error`) em vez de reciclar indefinidamente. O
+retry administrativo de dead-letter trava a linha (`FOR UPDATE`) e grava a
+auditoria no mesmo commit.
 
 ```bash
 # local: worker e limpeza
@@ -344,9 +357,15 @@ make worker
 make cleanup
 ```
 
-A limpeza diária (`python -m app.cli cleanup`) remove tokens expirados,
-idempotency keys antigas, outbox já entregue/morto e abandona/esvazia carrinhos
-parados, conforme `CLEANUP_*_DAYS`.
+A limpeza diária (`python -m app.cli cleanup`) remove em lotes
+(`CLEANUP_BATCH_SIZE`, padrão 1000) tokens expirados, idempotency keys antigas,
+outbox já entregue/morto, `payment_events` antigos, `audit_logs` vencidos e API
+keys expiradas/revogadas, além de abandonar/esvaziar carrinhos parados,
+conforme `CLEANUP_*_DAYS` (todos positivos). No overlay de produção a API atrás
+do PgBouncer usa `DB_PREPARED_STATEMENT_CACHE_SIZE=0` (caches do SQLAlchemy e
+asyncpg desligados para transaction pooling) e aceita timeouts de sessão
+opcionais (`DB_STATEMENT_TIMEOUT_MS`, `DB_LOCK_TIMEOUT_MS`,
+`DB_IDLE_IN_TRANSACTION_TIMEOUT_MS`).
 
 ## Kubernetes, cluster local completo, backup e GitOps
 

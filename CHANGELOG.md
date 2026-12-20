@@ -6,6 +6,49 @@ exigem `/api/v2`).
 
 ## [Unreleased]
 
+### Correções de prontidão (Fase 3)
+
+- Checkout idempotente atômico: a resposta de replay (`201` + corpo, incluindo
+  `payment_client_secret`) é gravada no `idempotency_keys` na **mesma
+  transação** do pedido/estoque/cupom (um único commit), eliminando o risco de
+  claim commitado sem pedido ou de replay vazio; `Idempotency-Key` é
+  normalizada com `strip()`. Claims em andamento sem resposta mais antigas que
+  `IDEMPOTENCY_IN_PROGRESS_TIMEOUT_SECONDS` (padrão 120 s) são recuperadas por
+  `DELETE` condicional (`response_body IS NULL AND created_at < cutoff`) e
+  reivindicadas novamente; claims frescas em andamento retornam `409
+  IDEMPOTENCY_REQUEST_IN_PROGRESS`.
+- Outbox: correção do lease de mensagens em `processing` — o cutoff passa a ser
+  o instante atual (o prazo já fica em `available_at`), sem esperar 2x o
+  visibility timeout. Mensagens presas cujo `attempts >= max_attempts` viram
+  dead-letter (`failed`, `processed_at`, `last_error`) em vez de reciclar
+  indefinidamente (poison pill). O retry administrativo de dead-letter usa
+  `SELECT ... FOR UPDATE`, e `requeue` não commita internamente: a mudança de
+  estado e a auditoria `outbox.requeued` são atômicas no mesmo commit.
+- PostgreSQL/PgBouncer: novos settings `DB_PREPARED_STATEMENT_CACHE_SIZE`
+  (padrão 100; `0` no overlay de produção atrás de PgBouncer transaction
+  pooling, desativando os caches do SQLAlchemy e do asyncpg) e timeouts
+  opcionais de sessão `DB_STATEMENT_TIMEOUT_MS`, `DB_LOCK_TIMEOUT_MS` e
+  `DB_IDLE_IN_TRANSACTION_TIMEOUT_MS` (`0` desabilita). O manifest do PgBouncer
+  define `MAX_PREPARED_STATEMENTS=0`, `IGNORE_STARTUP_PARAMETERS=extra_float_digits`
+  e volumes `emptyDir` graváveis para `/etc/pgbouncer` e `/tmp`, mantendo o
+  root filesystem read-only.
+- Índices e migração `e5b8c3f1a7d2`: índices para retenção/lookups
+  (`idempotency_keys.created_at`, `expires_at` em tokens, `outbox_messages
+  (status, created_at)`, `payment_events.processed_at`, `carts (status,
+  updated_at|created_at)`, `orders (created_at|status, created_at)`,
+  `refunds (order_id, status)`), GIN em `webhook_endpoints.events` e unicidade
+  parcial `uq_orders_payment_reference` (`WHERE payment_reference IS NOT NULL`)
+  substituindo o índice não único.
+- Retenção em lotes: `cleanup` apaga em batches configuráveis
+  (`CLEANUP_BATCH_SIZE`, padrão 1000, commit por lote) e ganhou novas purges
+  para `payment_events` (`CLEANUP_PAYMENT_EVENTS_DAYS`, 90 dias),
+  `audit_logs` (`CLEANUP_AUDIT_LOGS_DAYS`, 365 dias) e `api_keys` expiradas ou
+  revogadas (`CLEANUP_API_KEYS_DAYS`, 180 dias), além das existentes; todos os
+  `CLEANUP_*_DAYS`/`CLEANUP_BATCH_SIZE` são validados positivos no startup.
+  ConfigMaps, `.env.example` e o CronJob de limpeza foram atualizados.
+- Testes, `.env.example`, ConfigMaps e documentação (`ARCHITECTURE`,
+  `DEPLOYMENT`, `SECURITY`, `RUNBOOKS`, `API_GOVERNANCE`, `ERRORS`) atualizados.
+
 ### Correções de prontidão (Fase 2)
 
 - JWT: header `kid` passou a ser obrigatório e conhecido no keyring (sem
