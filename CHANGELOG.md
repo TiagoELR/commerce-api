@@ -40,6 +40,10 @@ exigem `/api/v2`).
   `ci.yml`/`load-smoke.yml`/`restore-drill.yml` usam
   `persist-credentials: false`, o job `dast` e o `load-smoke` rodam com
   `ENVIRONMENT=local`, e load-smoke/restore-drill ganharam `concurrency`.
+  Actions referenciadas em refs válidas e atualizadas (`checkout@v7`,
+  `upload-artifact@v7`, `setup-uv@v10.4.2`, `trivy-action@v0.36.0`,
+  `dependency-review-action@v5.0.1`, `cosign-installer@v4.1.4` e actions
+  Docker nas majors atuais).
 - Documentação (`DEPLOYMENT`, `BACKUP`, `OBSERVABILITY`, `RUNBOOKS`,
   `DELIVERY`, `GITOPS`, `SECURITY`, `SLO`, `CHANGE_MANAGEMENT`) e README
   atualizados.
