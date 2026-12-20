@@ -1,0 +1,99 @@
+# Accepted misconfiguration findings for the repository filesystem scan.
+# Each exception is scoped to the exact file and check ID; keep statements
+# current when upgrading upstream manifests or changing RBAC.
+misconfigurations:
+  - id: KSV-0053
+    paths:
+      - deploy/k8s/backup/base/rbac.yaml
+    statement: >-
+      pgBackRest jobs use kubectl exec against the PostgreSQL pod to run
+      pgBackRest with direct access to PGDATA; the Role grants only create on
+      pods/exec and get on pods, both restricted to resourceName postgres-0.
+
+  - id: KSV-0014
+    paths:
+      - deploy/k8s/overlays/local/infra.yaml
+    statement: >-
+      Local-only development PostgreSQL and Redis manifests; staging and
+      production use managed/external PostgreSQL and Redis, so these workloads
+      are not deployed to production.
+
+  - id: KSV-0118
+    paths:
+      - deploy/k8s/overlays/local/infra.yaml
+    statement: >-
+      Local-only development Redis container; production does not deploy this
+      manifest.
+
+  - id: KSV-0014
+    paths:
+      - deploy/k8s/platform/mail/mailpit.yaml
+    statement: >-
+      Local-only Mailpit SMTP sink for development; production uses the
+      configured external SMTP provider and does not deploy Mailpit.
+
+  - id: KSV-0118
+    paths:
+      - deploy/k8s/platform/mail/mailpit.yaml
+    statement: >-
+      Local-only Mailpit SMTP sink for development; production uses the
+      configured external SMTP provider and does not deploy Mailpit.
+
+  - id: KSV-0041
+    paths:
+      - deploy/k8s/platform/observability/rbac.yaml
+    statement: >-
+      kube-state-metrics needs read-only list/watch access to Secret metadata
+      to expose kube_secret_* metrics; it never reads or exports Secret values.
+
+  - id: KSV-0014
+    paths:
+      - deploy/k8s/platform/patch-ingress-nginx.yaml
+    statement: >-
+      Partial kustomize strategic-merge patch (not a standalone Deployment);
+      the rendered manifests are validated with kubeconform and the scan also
+      evaluates the upstream manifest.
+
+  - id: KSV-0118
+    paths:
+      - deploy/k8s/platform/patch-ingress-nginx.yaml
+    statement: >-
+      Partial kustomize strategic-merge patch (not a standalone Deployment);
+      securityContext is inherited from the upstream manifest.
+
+  - id: KSV-0014
+    paths:
+      - deploy/k8s/platform/patch-metrics-server.yaml
+    statement: >-
+      Partial kustomize strategic-merge patch (not a standalone Deployment);
+      the rendered manifests are validated with kubeconform and the scan also
+      evaluates the upstream manifest.
+
+  - id: KSV-0118
+    paths:
+      - deploy/k8s/platform/patch-metrics-server.yaml
+    statement: >-
+      Partial kustomize strategic-merge patch (not a standalone Deployment);
+      securityContext is inherited from the upstream manifest.
+
+  - id: KSV-0014
+    paths:
+      - deploy/k8s/platform/upstream/ingress-nginx.yaml
+    statement: >-
+      Vendored upstream ingress-nginx v1.12.1 manifest; the controller
+      explicitly requires a writable root filesystem for dynamic NGINX
+      configuration. Track upstream releases and revisit this exception.
+
+  - id: KSV-0041
+    paths:
+      - deploy/k8s/platform/upstream/ingress-nginx.yaml
+    statement: >-
+      Vendored upstream ingress-nginx v1.12.1 ClusterRole requires read access
+      to Ingress TLS Secrets to terminate TLS.
+
+  - id: KSV-0114
+    paths:
+      - deploy/k8s/platform/upstream/ingress-nginx.yaml
+    statement: >-
+      Vendored upstream ingress-nginx v1.12.1 admission ClusterRole manages
+      its own validating/mutating webhook configurations.

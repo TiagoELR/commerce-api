@@ -29,10 +29,11 @@ kubectl -n commerce create secret generic commerce-api-secrets \
 # recusa iniciar. ADMIN_MFA_REQUIRED=true já vem no patch de produção/staging:
 # crie o admin e habilite MFA (/auth/mfa/setup + /auth/mfa/enable).
 
-# 1.2 Ajuste configmap/ingress/hosts do overlay
+# 1.2 Ajuste configmap/ingress/hosts do overlay (troque your-domain.com pelo domínio real)
 $EDITOR deploy/k8s/base/configmap.yaml
 $EDITOR deploy/k8s/overlays/production/patch-configmap.yaml  # ALLOWED_HOSTS, CORS_ORIGINS, FRONTEND_URL, PAYMENT_PROVIDER
 $EDITOR deploy/k8s/overlays/production/patch-ingress.yaml
+$EDITOR deploy/k8s/examples/cert-manager-certificate.yaml
 
 # 1.3 Valide os manifests e os guardrails de configuração
 make k8s-validate       # kustomize build + kubeconform (strict)
@@ -85,8 +86,8 @@ Nunca remova colunas no mesmo release que deixa de usá-las.
 ## 3. Build e publicação
 
 ```bash
-docker build -t ghcr.io/your-org/commerce-api:0.1.0 .
-docker push ghcr.io/your-org/commerce-api:0.1.0
+docker build -t ghcr.io/tiagoelr/commerce-api:0.1.0 .
+docker push ghcr.io/tiagoelr/commerce-api:0.1.0
 ```
 
 O CI (`.github/workflows/ci.yml`) roda lint, tipos, migrações, testes com gate de

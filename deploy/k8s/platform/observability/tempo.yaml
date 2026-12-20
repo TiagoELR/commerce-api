@@ -64,6 +64,7 @@ spec:
               memory: 384Mi
           securityContext:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
           volumeMounts:
@@ -73,11 +74,15 @@ spec:
               readOnly: true
             - name: data
               mountPath: /var/tempo
+            - name: tmp
+              mountPath: /tmp
       volumes:
         - name: config
           configMap:
             name: tempo-config
         - name: data
+          emptyDir: {}
+        - name: tmp
           emptyDir: {}
 ---
 apiVersion: v1

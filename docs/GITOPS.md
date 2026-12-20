@@ -20,8 +20,7 @@ Recursos gerados pelo kustomize que o Argo CD entrega:
   `ADMIN_MFA_REQUIRED=true`, PDB com `minAvailable: 1`) e
   `deploy/k8s/overlays/production` (base + patches de produção, incluindo
   PgBouncer; `ALLOWED_HOSTS`/`CORS_ORIGINS`/`FRONTEND_URL` alinhados ao
-  ingress `api.example.com` do `patch-ingress.yaml` e
-  `PAYMENT_PROVIDER=stripe`);
+  ingress do `patch-ingress.yaml` e `PAYMENT_PROVIDER=stripe`);
 - Job de migração com hook `PreSync` (`deploy/k8s/base/migration-job.yaml`), ou
   seja, roda antes do rollout e é recriado a cada sync;
 - Job `pgbackrest-stanza-create` com hook `PostSync` quando o overlay de backup
@@ -43,19 +42,15 @@ Recursos gerados pelo kustomize que o Argo CD entrega:
 ## Bootstrap
 
 Pré-requisitos: Argo CD instalado no cluster (`argocd` namespace) e o código
-publicado em um repositório Git remoto.
+publicado em `https://github.com/TiagoELR/commerce-api.git` (já referenciado
+em `deploy/gitops/*.yaml`).
 
 ```bash
 # 1. Instale o Argo CD (referência; fixe a versão em produção)
 kubectl create namespace argocd
 kubectl apply -n argocd -f https://raw.githubusercontent.com/argoproj/argo-cd/stable/manifests/install.yaml
 
-# 2. Troque o repoURL placeholder em deploy/gitops/*.yaml pelo seu repositório
-sed -i 's#https://github.com/your-org/commerce-api.git#https://github.com/SEU-ORG/SEU-REPO.git#g' \
-  deploy/gitops/project.yaml deploy/gitops/application-staging.yaml \
-  deploy/gitops/application-production.yaml
-
-# 3. Crie os segredos fora do Git (nunca versione credenciais)
+# 2. Crie os segredos fora do Git (nunca versione credenciais)
 kubectl create namespace commerce
 kubectl -n commerce create secret generic commerce-api-secrets \
   --from-literal=SECRET_KEY="$(openssl rand -base64 48)" \
@@ -63,13 +58,18 @@ kubectl -n commerce create secret generic commerce-api-secrets \
   --from-literal=REDIS_URL="rediss://:pass@host:6379/0" \
   --from-literal=PAYMENT_WEBHOOK_SECRET="$(openssl rand -hex 32)"
 
-# 4. Registre o projeto e a Application
+# 3. Registre o projeto e a Application
 kubectl apply -k deploy/gitops
 
-# 5. Acompanhe o sync
+# 4. Acompanhe o sync
 kubectl -n argocd get applications
 kubectl -n argocd get app commerce-production -o jsonpath='{.status.sync.status}{"\n"}'
 ```
+
+> Antes de aplicar em produção, substitua o domínio placeholder
+> `your-domain.com` em `deploy/k8s/overlays/production/patch-ingress.yaml`,
+> `patch-configmap.yaml` e `deploy/k8s/examples/cert-manager-certificate.yaml`
+> pelo domínio real.
 
 Em produção real use **External Secrets Operator**, **Sealed Secrets** ou Vault
 para os segredos; o repositório Git contém apenas exemplos sem credenciais.
@@ -86,7 +86,7 @@ docker build -t commerce-api:local .
 docker build -t commerce-postgres:16-local deploy/postgres
 argocd app create commerce-local \
   --project commerce \
-  --repo https://github.com/SEU-ORG/SEU-REPO.git \
+  --repo https://github.com/TiagoELR/commerce-api.git \
   --path deploy/k8s/overlays/local \
   --dest-server https://kubernetes.default.svc \
   --dest-namespace commerce \

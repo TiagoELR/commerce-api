@@ -8,7 +8,7 @@ metadata:
 spec:
   description: Commerce API
   sourceRepos:
-    - https://github.com/your-org/commerce-api.git
+    - https://github.com/TiagoELR/commerce-api.git
   destinations:
     - server: https://kubernetes.default.svc
       namespace: commerce
