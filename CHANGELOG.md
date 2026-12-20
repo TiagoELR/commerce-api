@@ -12,7 +12,9 @@ exigem `/api/v2`).
   self-signed `observability/grafana-tls` criado de forma idempotente por
   `scripts/local-cluster.sh`; overlay de produção troca o host para o
   placeholder `grafana.your-domain.com`. Endpoints documentados em
-  `docs/OBSERVABILITY.md` e `docs/DEPLOYMENT.md`.
+  `docs/OBSERVABILITY.md` e `docs/DEPLOYMENT.md`. O dashboard provisionado
+  `Commerce API` vira a home do Grafana via
+  `GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH`, evitando a tela inicial vazia.
 
 ### Repositório público e governança
 

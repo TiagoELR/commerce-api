@@ -201,6 +201,12 @@ Detalhes de fiação:
   produção o overlay `observability-production` troca o host para
   `grafana.your-domain.com` (placeholder) e exige TLS/autenticação adequados
   antes de expor o `admin`/`admin` local.
+- `GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH` aponta para o dashboard
+  provisionado `Commerce API`, então a home do Grafana já abre com os 17
+  painéis; o acesso direto é `/d/commerce-api/commerce-api`. No platform
+  local o armazenamento do Grafana é `emptyDir`, portanto reinícios do pod
+  (ex.: mudanças no Deployment) resetam a senha local para `admin`/`admin`
+  e alterações feitas na UI; use o overlay de produção/PVC para persistência.
 - O Alertmanager local envia tudo ao Mailpit; em produção use rotas por
   severidade (crítico para PagerDuty/Slack/e-mail com `repeat_interval` menor)
   conforme `deploy/k8s/examples/alertmanager-production.yaml`, com
