@@ -2,23 +2,25 @@
 
 ## Branch protection (`main`)
 
-Configure no GitHub (Settings → Branches) e mantenha como código/decisão de
-plataforma:
+Configurada no GitHub (Settings → Branches → `main`) para o repositório
+público `TiagoELR/commerce-api`:
 
-- Pull request obrigatório com pelo menos 1 aprovação e revisão de `CODEOWNERS`.
-- Required checks: `quality`, `supply-chain`, `manifests`, `container`, `sast`,
-  `openapi`, `dast` (ver `.github/workflows/ci.yml`). O job `quality` valida
-  também `scripts/validate_manifest_config.py` contra os guardrails do
-  `Settings`, e os checkouts dos workflows usam `persist-credentials: false`
-  (exceto o de deploy, que precisa empurrar o commit de promoção).
-- Bloquear force-push e deleção da branch; exigir histórico linear (squash).
-- Assinatura de commits e Dependabot alerts/security updates habilitados.
-- Em conta GitHub Free com repositório privado, a API de branch protection
-  retorna HTTP 403 (`Upgrade to GitHub Pro or make this repository public`).
-  Nesse cenário, os Environments `staging` e `production` restringem deploys
-  à branch `main` via deployment branch policy, e os checks do CI continuam
-  validando cada push/PR; reative a proteção completa após upgrade ou
-  publicação do repositório.
+- Required checks (branch atualizada): `quality`, `supply-chain`, `manifests`,
+  `container`, `sast`, `openapi`, `dast` (ver `.github/workflows/ci.yml`). O
+  job `quality` valida também `scripts/validate_manifest_config.py` contra os
+  guardrails do `Settings`, e os checkouts dos workflows usam
+  `persist-credentials: false` (exceto o de deploy, que precisa empurrar o
+  commit de promoção).
+- Force-push e deleção bloqueados; histórico linear exigido (squash/rebase).
+- Fluxo recomendado: toda mudança por PR com revisão de `CODEOWNERS`. O
+  required pull request review não está habilitado enquanto o repositório tem
+  um único mantenedor (evita travar merges); habilite ≥ 1 aprovação e
+  `enforce_admins` ao adicionar colaboradores.
+- Assinatura de commits recomendada e Dependabot alerts/security updates
+  habilitados.
+- Environments `staging` e `production` restringem deploys à branch `main` via
+  deployment branch policy e exigem aprovação manual de `TiagoELR`
+  (`required_reviewers`).
 - O scan Trivy de filesystem (`.github/workflows/ci.yml`) bloqueia achados
   `HIGH`/`CRITICAL`; exceções aceitas ficam versionadas e justificadas por
   arquivo/check em `.trivyignore.yaml` (RBAC de backup/observabilidade,
@@ -38,10 +40,9 @@ plataforma:
    `--server`, `--auth-token` e `--grpc-web`.
 4. Em falha de sync/saúde, o workflow faz `git revert` do commit de promoção e
    empurra o revert para a branch default.
-5. O Environment `production` deve exigir revisores manuais; `staging` pode ser
-   automático. Nesta conta Free privada, os Environments já restringem a
-   branch `main`, mas required reviewers ainda dependem de upgrade (HTTP 422
-   ao criar a regra); configure-os assim que o plano permitir.
+5. Os Environments `staging` e `production` restringem deploys à branch `main`
+   e exigem aprovação manual de `TiagoELR` (`required_reviewers`). Para
+   deploys automáticos em `staging`, remova o revisor apenas desse environment.
 
 Sem `ARGOCD_SERVER`/`ARGOCD_AUTH_TOKEN` configurados, o workflow emite um aviso
 (`::warning::`) e apenas atualiza o GitOps; o Argo CD reconcilia no próximo

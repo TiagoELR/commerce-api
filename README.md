@@ -52,6 +52,20 @@ load/           cenários k6 e wrapper Docker (lib, login, checkout, webhooks, s
 docs/           arquitetura, segurança, SLO/runbooks, API, erros, incidentes, mudanças, backup, GitOps, carga, implantação e ADRs
 ```
 
+## Repositório público e segredos
+
+Este repositório é público, mas **nenhum segredo real é versionado**:
+
+- `.env` e arquivos `*.kubeconfig`/`kubeconfig*` estão no `.gitignore`;
+  `secret.example.yaml` e `.env.example` contêm apenas placeholders.
+- Credenciais de deploy (GHCR, Argo CD, SMTP, S3, pagamentos) ficam em GitHub
+  Environments/Secrets ou em Secrets do Kubernetes/External Secrets; nunca em
+  ConfigMaps, manifests ou código.
+- Em produção use `External Secrets`, `Sealed Secrets` ou Vault para
+  `commerce-api-secrets` e rotacione qualquer valor que tenha sido exposto.
+- O provider de pagamento padrão de produção é o Hyperswitch (Apache-2.0,
+  self-hostable); `api_key`/`api_base` vêm do Secret.
+
 ## Rodando localmente
 
 Pré-requisitos: Docker + Docker Compose.

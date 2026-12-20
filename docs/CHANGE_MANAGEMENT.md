@@ -5,11 +5,12 @@
 1. **Issue/PR** descreve motivação, risco, plano de rollback e impacto de
    contrato/migração. `CODEOWNERS` solicita revisão de plataforma para
    `.github/workflows/`, `deploy/` e código sensível de auth/config.
-2. **Branch protection em `main`** (configurar no GitHub):
-   - PR obrigatório com ≥ 1 aprovação (e aprovação de CODEOWNER quando aplicável);
+2. **Branch protection em `main`** (ativa no repositório público):
    - required checks: `quality`, `supply-chain`, `sast`, `openapi` (PRs),
      `dast`, `manifests`, `container`;
-   - force-push e deleção bloqueados; commits assinados recomendados;
+   - force-push e deleção bloqueados e histórico linear exigido;
+   - PR com ≥ 1 aprovação/CODEOWNERS recomendado (obrigatório quando houver
+     mais de um mantenedor); commits assinados recomendados;
    - Dependabot alerts/security updates habilitados.
 3. **CI** (`.github/workflows/ci.yml`) valida:
    - lint (`ruff`), formatação, tipos (`mypy`), migrações (`alembic upgrade head`
@@ -34,8 +35,8 @@
   3. commita a promoção em `main`;
   4. aguarda Argo CD sincronizar/saudável (`commerce-staging`/`commerce-production`);
   5. em falha, faz `git revert` do commit de promoção.
-- Environments do GitHub: `staging` pode ser automático; `production` exige
-  revisores manuais (protected environment).
+- Environments do GitHub: `staging` e `production` restringem deploys à branch
+  `main` e exigem aprovação manual (`TiagoELR`) via protected environment.
 - Sem `ARGOCD_SERVER`/`ARGOCD_AUTH_TOKEN`, o workflow atualiza apenas o GitOps e
   o Argo CD reconcilia no próximo ciclo/watch.
 - Argo CD aplica `PreSync` (Job de migração) antes do rollout e `PostSync`

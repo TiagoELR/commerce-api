@@ -6,6 +6,16 @@ exigem `/api/v2`).
 
 ## [Unreleased]
 
+### Repositório público e governança
+
+- Repositório `TiagoELR/commerce-api` tornado público sem segredos reais no
+  conteúdo ou histórico (`.env`/kubeconfigs ignorados, apenas placeholders nos
+  exemplos; credenciais via GitHub Environments/Secrets ou Kubernetes Secret).
+- Branch protection ativa em `main` com checks obrigatórios (`quality`,
+  `supply-chain`, `manifests`, `container`, `sast`, `openapi`, `dast`),
+  histórico linear, bloqueio de force-push/deleção e Environments
+  `staging`/`production` restritos à `main` com aprovação manual.
+
 ### Pagamentos 100% open source
 
 - Adapter Stripe removido e substituído pelo adapter HTTP **Hyperswitch**
