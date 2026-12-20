@@ -25,6 +25,14 @@ data:
           continue: false
           repeat_interval: 1h
 
+    inhibit_rules:
+      - source_matchers:
+          - alertname="CommerceApiDown"
+          - severity="critical"
+        target_matchers:
+          - alertname="CommerceApiPodNotReady"
+        equal: ["namespace"]
+
     receivers:
       - name: mailpit
         email_configs:

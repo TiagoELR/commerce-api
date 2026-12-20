@@ -137,8 +137,9 @@ Detalhes de fiação:
   `deploy/observability/kustomization.yaml` a partir de
   `prometheus-rules-local.yaml` (derivado do `PrometheusRule`).
 - **Alertas**: `alertmanager-config` aponta `smtp_smarthost` para
-  `mailpit.mail.svc.cluster.local:1025` (`smtp_require_tls: false`) e envia
-  para `ops@commerce.local` com `group_wait: 10s`.
+  `mailpit.mail.svc.cluster.local:1025` (`smtp_require_tls: false`), envia
+  para `ops@commerce.local` com `group_wait: 10s` e suprime
+  `CommerceApiPodNotReady` enquanto `CommerceApiDown` estiver ativo.
 - **Traces**: a API exporta OTLP/HTTP para
   `http://otel-collector.observability.svc.cluster.local:4318` com amostragem
   `1.0` no overlay local; o collector faz batch e envia OTLP/gRPC ao Tempo.
@@ -160,7 +161,9 @@ Detalhes de fiação:
   `storageClassName`, use o default do cluster ou ajuste). Em produção externa,
   use backends gerenciados. No Tempo local o compactor fica desabilitado (evita
   disputa de flush/compaction no Docker Desktop; os blocos ficam retidos
-  enquanto o pod existir) e o Loki usa retenção de 72 h.
+  enquanto o pod existir) e o Loki usa retenção de 72 h com
+  `compactor.retention_enabled: true` (sem isso o período configurado não é
+  aplicado).
 
 ## Alertas, SLOs e dashboard
 
@@ -170,12 +173,20 @@ Detalhes de fiação:
     `SLOLatencyBreach` (> 500 ms p95); metas e política de orçamento em
     [`SLO.md`](SLO.md);
   - **Disponibilidade/dependências/negócio**: `CommerceApiDown`,
-    `High5xxRate`, `LatencyP95High`, `DBPoolSaturated`, `DBPoolOverflow`,
-    `CheckoutFailureRate`, `WebhookFailures`, `OutboxDeadLetters`,
-    `OutboxBacklog`, `WebhookDeliveryFailures`, `WebhookDeliveryLatency`,
-    `MigrationFailed` (`kube-state-metrics`) e `NoPaidOrders`;
+    `High5xxRate`, `LatencyP95High`, `CommerceApiPodNotReady` e
+    `CommerceWorkerDown` (pods/worker via kube-state-metrics/Prometheus),
+    `DBPoolSaturated`, `DBPoolOverflow`, `CheckoutFailureRate`,
+    `WebhookFailures`, `OutboxDeadLetters`, `OutboxBacklog`,
+    `WebhookDeliveryFailures`, `WebhookDeliveryLatency`, `MigrationFailed`
+    (`kube-state-metrics`) e `NoPaidOrders`;
+  - **Backup** (`commerce-api.backup`): `CommerceBackupJobFailed`,
+    `CommerceBackupFullStale` e `CommerceBackupDiffStale` (KSM
+    `kube_job_status_failed` e `kube_cronjob_status_last_successful_time`);
   - todos os alertas incluem `runbook_url` apontando para âncoras de
     [`RUNBOOKS.md`](RUNBOOKS.md).
+- `deploy/k8s/platform/observability/alertmanager-config.yaml` define
+  `inhibit_rules` para que `CommerceApiDown` (crítico) suprima
+  `CommerceApiPodNotReady` (aviso) no mesmo namespace.
 - `deploy/observability/prometheus-rules-local.yaml` é derivado do CRD por
   `scripts/render_prometheus_rules.py` (`make observability-rules`) e o CI
   verifica que está atualizado.

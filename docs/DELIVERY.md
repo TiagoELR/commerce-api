@@ -7,7 +7,10 @@ plataforma:
 
 - Pull request obrigatório com pelo menos 1 aprovação e revisão de `CODEOWNERS`.
 - Required checks: `quality`, `supply-chain`, `manifests`, `container`, `sast`,
-  `openapi`, `dast` (ver `.github/workflows/ci.yml`).
+  `openapi`, `dast` (ver `.github/workflows/ci.yml`). O job `quality` valida
+  também `scripts/validate_manifest_config.py` contra os guardrails do
+  `Settings`, e os checkouts dos workflows usam `persist-credentials: false`
+  (exceto o de deploy, que precisa empurrar o commit de promoção).
 - Bloquear force-push e deleção da branch; exigir histórico linear (squash).
 - Assinatura de commits e Dependabot alerts/security updates habilitados.
 
@@ -18,14 +21,19 @@ plataforma:
 2. `workflow_dispatch` em `.github/workflows/deploy.yml` recebe `environment`
    (`staging`/`production`) e `image_tag` imutável (`sha-...`).
 3. O workflow verifica a assinatura cosign contra a identidade do workflow de
-   CI, fixa a tag no overlay Kustomize, commita em `main` e aguarda o Argo CD
-   sincronizar (`commerce-staging`/`commerce-production`).
-4. Em falha de sync/saúde, o workflow faz `git revert` do commit de promoção.
+   CI, fixa a tag no overlay Kustomize, commita na branch default do
+   repositório (`github.event.repository.default_branch`) e aguarda o Argo CD
+   sincronizar (`commerce-staging`/`commerce-production`) com
+   `--server`, `--auth-token` e `--grpc-web`.
+4. Em falha de sync/saúde, o workflow faz `git revert` do commit de promoção e
+   empurra o revert para a branch default.
 5. O Environment `production` deve exigir revisores manuais; `staging` pode ser
    automático.
 
-Sem `ARGOCD_SERVER`/`ARGOCD_AUTH_TOKEN` configurados, o workflow apenas atualiza
-o GitOps e o Argo CD reconcilia no próximo ciclo.
+Sem `ARGOCD_SERVER`/`ARGOCD_AUTH_TOKEN` configurados, o workflow emite um aviso
+(`::warning::`) e apenas atualiza o GitOps; o Argo CD reconcilia no próximo
+ciclo. Os segredos do Argo são expostos via `env` do job (o contexto `secrets`
+não é permitido em expressões `if` do GitHub Actions).
 
 ## Admissão no cluster
 

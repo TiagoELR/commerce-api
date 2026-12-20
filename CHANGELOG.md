@@ -6,6 +6,44 @@ exigem `/api/v2`).
 
 ## [Unreleased]
 
+### Correções de prontidão (Fase 4)
+
+- Probes desacoplados do `Host`/`ALLOWED_HOSTS`: `HealthExemptTrustedHostMiddleware`
+  isenta apenas `/health/live` e `/health/ready` da validação de host, e os
+  probes do Deployment base deixam de enviar `Host: api.example.com` fixo
+  (removido o patch local `patch-deployment.yaml`). Rotas de API continuam
+  rejeitando hosts não permitidos.
+- Validação de ConfigMaps renderizados: `scripts/validate_manifest_config.py`
+  e `make k8s-config-check` renderizam os overlays `local`, `staging` e
+  `production` com kustomize e alimentam `Settings` com segredos sintéticos,
+  falhando se o startup da API fosse recusado. O job `quality` do CI instala
+  kustomize e executa essa validação.
+- Overlays corrigidos: local passa a `ENVIRONMENT=local` (sem acionar
+  guardrails de staging com console/CORS HTTP/`ALLOWED_HOSTS=*`); produção
+  define `ALLOWED_HOSTS`/`CORS_ORIGINS`/`FRONTEND_URL` alinhados ao ingress e
+  `PAYMENT_PROVIDER=stripe` (com `PAYMENT_PROVIDER_OPTIONS` ativo no
+  `secret.example.yaml`); staging ganha PDB `minAvailable: 1`.
+- Backup: pgBackRest com retenção de WAL limitada
+  (`repo1-retention-archive=2|4`, tipo `full`) e opções S3 de produção
+  corrigidas (`repo1-cipher-type=aes-256-cbc`, `repo1-s3-uri-style=host`).
+  O drill lógico do CI valida igualdade do `alembic_version` entre origem e
+  restauração.
+- Observabilidade: Loki com `retention_enabled: true`; Alertmanager local com
+  `inhibit_rules` (`CommerceApiDown` suprime `CommerceApiPodNotReady`);
+  exemplo de produção do PagerDuty usa `routing_key_file`; novos alertas
+  `CommerceApiPodNotReady`, `CommerceWorkerDown` e o grupo
+  `commerce-api.backup` (`CommerceBackupJobFailed`, `CommerceBackupFullStale`,
+  `CommerceBackupDiffStale`) com runbooks em `docs/RUNBOOKS.md`.
+- Workflows endurecidos: `deploy.yml` expõe segredos do Argo CD via `env`
+  (sem `secrets` em `if`), usa `--server/--auth-token/--grpc-web`, avisa
+  quando o Argo não está configurado e usa a branch default do repositório;
+  `ci.yml`/`load-smoke.yml`/`restore-drill.yml` usam
+  `persist-credentials: false`, o job `dast` e o `load-smoke` rodam com
+  `ENVIRONMENT=local`, e load-smoke/restore-drill ganharam `concurrency`.
+- Documentação (`DEPLOYMENT`, `BACKUP`, `OBSERVABILITY`, `RUNBOOKS`,
+  `DELIVERY`, `GITOPS`, `SECURITY`, `SLO`, `CHANGE_MANAGEMENT`) e README
+  atualizados.
+
 ### Correções de prontidão (Fase 3)
 
 - Checkout idempotente atômico: a resposta de replay (`201` + corpo, incluindo

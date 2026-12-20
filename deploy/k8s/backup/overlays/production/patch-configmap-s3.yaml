@@ -9,10 +9,15 @@ data:
     repo1-s3-bucket=commerce-backups
     repo1-s3-region=us-east-1
     repo1-s3-endpoint=s3.us-east-1.amazonaws.com
-    repo1-s3-uri-style=auto
-    repo1-cipher-type=aes-256
+    # host = bucket.endpoint (AWS S3 default). Use "path" for Ceph RGW/SeaweedFS.
+    repo1-s3-uri-style=host
+    # pgBackRest only accepts "none" or "aes-256-cbc". The passphrase comes
+    # from PGBACKREST_REPO1_CIPHER_PASS in the pgbackrest-secrets Secret.
+    repo1-cipher-type=aes-256-cbc
     repo1-retention-full=4
     repo1-retention-diff=14
+    repo1-retention-archive=4
+    repo1-retention-archive-type=full
     log-path=/var/log/pgbackrest
     log-level-console=info
     log-level-file=detail

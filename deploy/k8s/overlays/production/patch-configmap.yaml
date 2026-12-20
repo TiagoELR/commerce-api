@@ -3,6 +3,14 @@ kind: ConfigMap
 metadata:
   name: commerce-api-config
 data:
+  # Keep these aligned with patch-ingress.yaml and deploy/k8s/examples/cert-manager-certificate.yaml.
+  ALLOWED_HOSTS: '["api.your-domain.com"]'
+  CORS_ORIGINS: '["https://www.your-domain.com"]'
+  FRONTEND_URL: "https://www.your-domain.com"
+  # Production rejects the fake provider at startup. Use the reference Stripe
+  # adapter (configure api_key via PAYMENT_PROVIDER_OPTIONS in the Secret) or
+  # another registered provider.
+  PAYMENT_PROVIDER: "stripe"
   # Requires an OTLP/HTTP collector reachable at the endpoint below.
   OTEL_ENABLED: "true"
   OTEL_TRACES_SAMPLE_RATIO: "0.1"

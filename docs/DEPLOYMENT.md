@@ -31,12 +31,22 @@ kubectl -n commerce create secret generic commerce-api-secrets \
 
 # 1.2 Ajuste configmap/ingress/hosts do overlay
 $EDITOR deploy/k8s/base/configmap.yaml
+$EDITOR deploy/k8s/overlays/production/patch-configmap.yaml  # ALLOWED_HOSTS, CORS_ORIGINS, FRONTEND_URL, PAYMENT_PROVIDER
 $EDITOR deploy/k8s/overlays/production/patch-ingress.yaml
 
-# 1.3 Valide os manifests
-make k8s-validate   # kustomize build + kubeconform (strict)
+# 1.3 Valide os manifests e os guardrails de configuração
+make k8s-validate       # kustomize build + kubeconform (strict)
+make k8s-config-check   # ConfigMaps renderizados validados contra app.core.config.Settings
 kubectl kustomize deploy/k8s/overlays/production | kubectl apply --dry-run=server -f -
 ```
+
+> `make k8s-config-check` executa `scripts/validate_manifest_config.py`, que
+> renderiza os overlays `local`, `staging` e `production` e passa o ConfigMap
+> `commerce-api-config` por `Settings` com segredos sintéticos. Qualquer
+> combinação que a API recusaria no startup (host wildcard em ambiente
+> endurecido, CORS HTTP em produção, `PAYMENT_PROVIDER=fake` em produção etc.)
+> falha o comando e o CI. Mantenha `ALLOWED_HOSTS`, `CORS_ORIGINS` e
+> `FRONTEND_URL` de produção alinhados ao domínio do `patch-ingress.yaml`.
 
 > Em produção use External Secrets/Sealed Secrets/Vault. O arquivo
 > `secret.example.yaml` é apenas referência; há exemplos de External Secret,
@@ -81,8 +91,9 @@ docker push ghcr.io/your-org/commerce-api:0.1.0
 
 O CI (`.github/workflows/ci.yml`) roda lint, tipos, migrações, testes com gate de
 cobertura, `pip-audit`, Bandit/Semgrep, OpenAPI/breaking (`oasdiff`), OWASP ZAP
-baseline, manifestos e scan do repositório; constrói a imagem, roda Trivy, gera
-SBOM CycloneDX e assina com cosign em `main`/tags. A imagem só é publicada
+baseline, manifestos (`make k8s-validate` + `scripts/validate_manifest_config.py`)
+e scan do repositório; constrói a imagem, roda Trivy, gera SBOM CycloneDX e
+assina com cosign em `main`/tags. A imagem só é publicada
 depois de passar pelos scans. A promoção para staging/produção é feita pelo
 workflow `.github/workflows/deploy.yml` (verifica cosign, fixa a tag no overlay,
 commita e aguarda o Argo CD; ver [`DELIVERY.md`](DELIVERY.md) e
@@ -190,8 +201,11 @@ em [`RUNBOOKS.md`](RUNBOOKS.md)):
 - webhooks assinados inválidos/rejeitados;
 - outbox com mensagens em dead-letter (`result="failed"`);
 - pedidos criados sem nenhum pago em 1 h;
-- pods indisponíveis/readiness falhando;
-- Job de migração falhando (`kube_job_status_failed` via kube-state-metrics).
+- pods `commerce-api` com readiness falhando (`CommerceApiPodNotReady`);
+- `commerce-worker` sem scrape/fora do ar (`CommerceWorkerDown`);
+- Job de migração falhando (`kube_job_status_failed` via kube-state-metrics);
+- backup/check pgBackRest falhando (`CommerceBackupJobFailed`) ou full/diff
+  atrasados (`CommerceBackupFullStale`, `CommerceBackupDiffStale`).
 
 Redis indisponível degrada throttle geral/webhooks (fail-open) e **bloqueia**
 auth/MFA/checkout com 503 `RATE_LIMIT_UNAVAILABLE` (fail-closed); monitore o
@@ -303,17 +317,22 @@ kubectl -n commerce exec deployment/commerce-api -- \
 - Se o Job de migração ou o `pgbackrest-stanza-create` esgotarem as tentativas
   por o Postgres ainda não estar pronto, delete o Job e reaplique o overlay (ou
   rode `make backup-bootstrap`).
-- `ENVIRONMENT=staging` é usado para expor Swagger em `/docs` e emitir logs
-  JSON (o renderer JSON é usado em `staging`/`production`; `local`/`test`
-  usam console). O overlay de produção mantém as validações rígidas
-  (`ENVIRONMENT=production`).
+- O overlay local usa `ENVIRONMENT=local` (logs em console, Swagger exposto
+  via `DOCS_ENABLED=true`, CORS HTTP e `ALLOWED_HOSTS` com `*` para o scrape
+  por IP do pod). Isso evita acionar os guardrails fail-closed de
+  `staging`/`production` sem depender de segredos de produção. Os overlays
+  `staging` e `production` continuam com validações rígidas; `make
+  k8s-config-check` falha se algum overlay deixar de iniciar.
 - E-mail usa `EMAIL_BACKEND=smtp` apontando para
   `mailpit.mail.svc.cluster.local:1025` (`SMTP_STARTTLS=false`) e
   `EMAIL_DELIVERY=outbox`: a API grava no outbox e o `commerce-worker` entrega
   no Mailpit. A UI/API do Mailpit permite inspecionar o link de verificação e
   os alertas do Alertmanager.
-- Os probes enviam `Host: localhost` (o `TrustedHostMiddleware` rejeita o IP do
-  pod); no overlay de produção o Host é `api.example.com`. O overlay local
+- Os probes de startup/liveness/readiness usam `GET /health/live` e
+  `/health/ready` sem header `Host` customizado: o
+  `HealthExemptTrustedHostMiddleware` isenta esses dois caminhos da validação
+  de `ALLOWED_HOSTS`, então o kubelet pode usar o IP do pod em qualquer
+  overlay sem enfraquecer a checagem de Host nas rotas de API. O overlay local
   inclui `*` em `ALLOWED_HOSTS` para o scrape do Prometheus por IP do pod; a
   NetworkPolicy restringe o ingresso às portas `8000`/`9100` aos namespaces
   `ingress-nginx` e `observability`.
@@ -335,8 +354,9 @@ kubectl -n commerce exec deployment/commerce-api -- \
 - Backup/restore local: `make backup-info`, `make backup-full`,
   `make backup-check` e `make restore-drill` ([BACKUP.md](BACKUP.md)).
 - Validação offline dos manifests (inclui `deploy/k8s/platform`):
-  `make k8s-validate` (kustomize v5.8.3 + kubeconform v0.8.0); deploy contínuo
-  com Argo CD em [GITOPS.md](GITOPS.md).
+  `make k8s-validate` (kustomize v5.8.3 + kubeconform v0.8.0) e
+  `make k8s-config-check` (ConfigMaps renderizados contra `Settings`); deploy
+  contínuo com Argo CD em [GITOPS.md](GITOPS.md).
 - `make k8s-deploy` recompila a imagem, aplica apenas o overlay e reinicia
   API/worker; `make cluster-up` é o bootstrap completo da plataforma + app.
 - Testes de carga locais com k6: seed dedicado, `make load-*` e resultados de

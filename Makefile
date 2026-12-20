@@ -4,7 +4,7 @@ KUSTOMIZE ?= kustomize
 KUBECONFORM ?= kubeconform
 K8S_VERSION ?= 1.34.0
 
-.PHONY: help install run worker cleanup test cov lint fmt type migrate revision up down logs admin lock audit openapi openapi-check k8s-forward k8s-deploy k8s-status k8s-validate cluster-up cluster-status cluster-forward backup-bootstrap backup-full backup-diff backup-check backup-info restore-drill load-seed load-login load-checkout-hot load-checkout-race load-webhooks load-smoke load-all
+.PHONY: help install run worker cleanup test cov lint fmt type migrate revision up down logs admin lock audit openapi openapi-check k8s-forward k8s-deploy k8s-status k8s-validate k8s-config-check cluster-up cluster-status cluster-forward backup-bootstrap backup-full backup-diff backup-check backup-info restore-drill load-seed load-login load-checkout-hot load-checkout-race load-webhooks load-smoke load-all
 
 help:
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "%-20s %s\n", $$1, $$2}'
@@ -100,6 +100,9 @@ k8s-validate: ## Validate Kubernetes manifests (kustomize + kubeconform)
 		$(KUSTOMIZE) build "$$dir" | $(KUBECONFORM) -strict -summary -kubernetes-version $(K8S_VERSION) -; \
 	done
 	$(KUSTOMIZE) build deploy/gitops | $(KUBECONFORM) -strict -summary -ignore-missing-schemas -
+
+k8s-config-check: ## Validate rendered overlay ConfigMaps against app settings guardrails
+	$(UV) run python scripts/validate_manifest_config.py
 
 backup-bootstrap: ## Create the pgBackRest stanza (local cluster)
 	kubectl -n commerce exec postgres-0 -- pgbackrest --stanza=commerce --config=/etc/pgbackrest/pgbackrest.conf stanza-create

@@ -9,6 +9,7 @@ from typing import Any
 
 import structlog
 from starlette.datastructures import Headers, MutableHeaders
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -17,6 +18,24 @@ from app.core.config import get_settings
 logger = structlog.get_logger(__name__)
 
 _REQUEST_ID_ALLOWED = re.compile(r"[^A-Za-z0-9._:-]")
+
+HEALTH_CHECK_PATHS = frozenset({"/health/live", "/health/ready"})
+
+
+class HealthExemptTrustedHostMiddleware(TrustedHostMiddleware):
+    """TrustedHostMiddleware that lets kubelet probes use the pod IP as Host.
+
+    Kubernetes HTTP probes connect directly to the pod IP, so their ``Host``
+    header is not one of the public ``ALLOWED_HOSTS`` entries. Health probes
+    are read-only and unauthenticated, so skipping host validation for them
+    keeps manifests environment-independent without weakening API host checks.
+    """
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and scope.get("path") in HEALTH_CHECK_PATHS:
+            await self.app(scope, receive, send)
+            return
+        await super().__call__(scope, receive, send)
 
 
 def _incoming_request_id(scope: Scope) -> str:

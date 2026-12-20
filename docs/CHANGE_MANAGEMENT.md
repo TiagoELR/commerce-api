@@ -17,7 +17,9 @@
    - snapshot OpenAPI atualizado e diff de quebra (`oasdiff`) em PRs;
    - regras Prometheus renderizadas atualizadas;
    - `pip-audit`, Trivy (fs/secret/misconfig), Bandit e Semgrep;
-   - manifestos (`kustomize` + `kubeconform`) e DAST (OWASP ZAP baseline);
+   - manifestos (`kustomize` + `kubeconform`), guardrails dos ConfigMaps
+     renderizados (`scripts/validate_manifest_config.py`) e DAST (OWASP ZAP
+     baseline);
    - build da imagem, scan Trivy, SBOM CycloneDX e assinatura cosign keyless em
      `main`/tags.
 4. **Merge** em `main` (recomendado squash) gera imagem imutável com tag

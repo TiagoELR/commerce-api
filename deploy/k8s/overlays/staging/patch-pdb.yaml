@@ -1,0 +1,8 @@
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: commerce-api
+spec:
+  # Staging runs 2 replicas; minAvailable=2 from the base would block all
+  # voluntary disruptions (node drains/upgrades).
+  minAvailable: 1

@@ -3,7 +3,10 @@ kind: ConfigMap
 metadata:
   name: commerce-api-config
 data:
-  ENVIRONMENT: "staging"
+  # "local" keeps the development ergonomics (plain HTTP origins, console/SMTP
+  # mailpit, wildcard host for Prometheus pod scrapes) without triggering the
+  # fail-closed staging/production guardrails.
+  ENVIRONMENT: "local"
   LOG_LEVEL: "INFO"
   DOCS_ENABLED: "true"
   EMAIL_BACKEND: "smtp"

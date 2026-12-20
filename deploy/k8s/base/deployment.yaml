@@ -70,22 +70,18 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+          # Health endpoints bypass Host allowlisting so probes can use the pod
+          # IP regardless of the overlay's ALLOWED_HOSTS/ingress hostname.
           startupProbe:
             httpGet:
               path: /health/live
               port: http
-              httpHeaders:
-                - name: Host
-                  value: api.example.com
             periodSeconds: 2
             failureThreshold: 30
           livenessProbe:
             httpGet:
               path: /health/live
               port: http
-              httpHeaders:
-                - name: Host
-                  value: api.example.com
             periodSeconds: 10
             timeoutSeconds: 3
             failureThreshold: 3
@@ -93,9 +89,6 @@ spec:
             httpGet:
               path: /health/ready
               port: http
-              httpHeaders:
-                - name: Host
-                  value: api.example.com
             periodSeconds: 5
             timeoutSeconds: 3
             failureThreshold: 3

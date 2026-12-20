@@ -58,7 +58,8 @@ receivers:
 
   - name: pagerduty
     pagerduty_configs:
-      - routing_key: REPLACE_WITH_PAGERDUTY_ROUTING_KEY
+      # Mount the routing key via a Secret at /etc/alertmanager/secrets/.
+      - routing_key_file: /etc/alertmanager/secrets/pagerduty_routing_key
         description: '{{ .CommonLabels.alertname }} — {{ .CommonAnnotations.summary }}'
         details:
           runbook: '{{ .CommonAnnotations.runbook_url }}'

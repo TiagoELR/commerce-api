@@ -108,6 +108,28 @@ groups:
       summary: p95 latency above 1s
       description: p95 is {{ $value | humanizeDuration }} over 5m.
       runbook_url: https://github.com/your-org/commerce-api/blob/main/docs/RUNBOOKS.md#commerceapilatencyp95high
+  - alert: CommerceApiPodNotReady
+    expr: "max by (namespace, pod) (\n  kube_pod_status_ready{\n    job=\"kube-state-metrics\"\
+      ,\n    namespace=\"commerce\",\n    pod=~\"commerce-api-.*\",\n    condition=\"\
+      true\"\n  }\n) == 0\n"
+    for: 5m
+    labels:
+      severity: warning
+    annotations:
+      summary: commerce-api pod is not ready
+      description: Pod {{ $labels.pod }} has readiness=false for 5m; check probes,
+        dependencies and events.
+      runbook_url: https://github.com/your-org/commerce-api/blob/main/docs/RUNBOOKS.md#commerceapipodnotready
+  - alert: CommerceWorkerDown
+    expr: up{job="commerce-worker"} == 0
+    for: 2m
+    labels:
+      severity: critical
+    annotations:
+      summary: commerce-worker is not being scraped
+      description: Prometheus cannot scrape the outbox worker ({{ $labels.instance
+        }}).
+      runbook_url: https://github.com/your-org/commerce-api/blob/main/docs/RUNBOOKS.md#commerceworkerdown
 - name: commerce-api.dependencies
   rules:
   - alert: CommerceApiDBPoolSaturated
@@ -244,3 +266,38 @@ groups:
       summary: Orders created but none paid in the last hour
       description: Check the payment provider, webhook endpoint and signature secret.
       runbook_url: https://github.com/your-org/commerce-api/blob/main/docs/RUNBOOKS.md#commerceapinopaidorders
+- name: commerce-api.backup
+  rules:
+  - alert: CommerceBackupJobFailed
+    expr: "kube_job_status_failed{\n  job=\"kube-state-metrics\",\n  job_name=~\"\
+      pgbackrest-(full|diff|check).*\"\n} > 0\n"
+    for: 5m
+    labels:
+      severity: critical
+    annotations:
+      summary: pgBackRest backup or check job failed
+      description: Job={{ $labels.job_name }} failed. Inspect logs and the repository
+        immediately.
+      runbook_url: https://github.com/your-org/commerce-api/blob/main/docs/RUNBOOKS.md#commercebackupjobfailed
+  - alert: CommerceBackupFullStale
+    expr: "time() - max(kube_cronjob_status_last_successful_time{\n  job=\"kube-state-metrics\"\
+      ,\n  namespace=\"commerce\",\n  cronjob=\"pgbackrest-full\"\n}) > 8 * 24 * 3600\n"
+    for: 30m
+    labels:
+      severity: critical
+    annotations:
+      summary: No successful pgBackRest full backup for 8 days
+      description: The weekly full backup has not completed successfully in over 8
+        days.
+      runbook_url: https://github.com/your-org/commerce-api/blob/main/docs/RUNBOOKS.md#commercebackupfullstale
+  - alert: CommerceBackupDiffStale
+    expr: "time() - max(kube_cronjob_status_last_successful_time{\n  job=\"kube-state-metrics\"\
+      ,\n  namespace=\"commerce\",\n  cronjob=\"pgbackrest-diff\"\n}) > 50 * 3600\n"
+    for: 30m
+    labels:
+      severity: warning
+    annotations:
+      summary: No successful pgBackRest differential backup for 50 hours
+      description: Differential backups run daily; the last success is older than
+        50 hours.
+      runbook_url: https://github.com/your-org/commerce-api/blob/main/docs/RUNBOOKS.md#commercebackupdiffstale

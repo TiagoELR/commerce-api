@@ -292,3 +292,108 @@ terminaram em `retry` ou `failed` nos últimos 10 min.
    endpoint de webhook e a assinatura.
 5. Após corrigir, reexecute o smoke de checkout em staging (k6 smoke e testes
    de pedidos) antes de encerrar o incidente.
+
+## CommerceApiPodNotReady
+
+**Significado**: um pod `commerce-api-*` está com `Ready=false` há 5 minutos
+(readiness probe falhando ou pod sem condições de servir).
+
+1. Inspecione o pod:
+   `kubectl -n commerce describe pod <pod>` e
+   `kubectl -n commerce logs <pod> --tail=200`.
+2. Causas comuns: `/health/ready` retornando 503 (Postgres/Redis fora),
+   `CrashLoopBackOff` por configuração inválida (guardrails do `Settings`),
+   imagem/tag incorreta, falta de memória ou NetworkPolicy bloqueando probes.
+   Os endpoints `/health/live` e `/health/ready` são isentos do
+   `ALLOWED_HOSTS` no middleware, então um `400 Invalid host` no log indica
+   tráfego para outra rota, não para o probe.
+3. Verifique dependências: `kubectl -n commerce get pods,svc,endpoints` e
+   `kubectl -n commerce logs deploy/commerce-api --tail=100`.
+4. Se o rollout novo causou o problema, faça rollback
+   (`kubectl -n commerce rollout undo deployment/commerce-api`); se foi o
+   cluster (nó/recursos), drene/escale conforme capacity.
+5. Confirme recuperação com `kubectl -n commerce rollout status
+   deployment/commerce-api` e `curl -fsS localhost:8000/health/ready`.
+
+## CommerceWorkerDown
+
+**Significado**: o Prometheus não consegue mais scrapear o `commerce-worker`
+(`up{job="commerce-worker"} == 0`) há 2 minutos; e-mails/outbox e entregas de
+webhooks de saída ficam parados.
+
+1. Verifique o pod e os logs:
+   `kubectl -n commerce get pods -l app.kubernetes.io/name=commerce-worker` e
+   `kubectl -n commerce logs deploy/commerce-worker --tail=200`.
+2. Confira `up{job="commerce-worker"}` no Prometheus e se a porta `9100` está
+   respondendo (`kubectl -n commerce exec deploy/commerce-worker -- curl -fsS
+   localhost:9100/metrics | head`).
+3. Causas comuns: crash do worker (config/DB/Redis), imagem quebrada,
+   NetworkPolicy bloqueando scrape do namespace `observability`, ou pod
+   removido pelo HPA/rollout.
+4. Se o pod estiver rodando mas sem métricas, verifique se a label
+   `app.kubernetes.io/name=commerce-worker` e a porta do container continuam
+   corretas (o scrape depende delas).
+5. Após corrigir, confirme que `commerce_outbox_backlog` cai e que
+   `commerce_outbox_messages_total{result="sent"}` volta a crescer. Mensagens
+   pendentes não são perdidas; um lote manual pode ser drenado com
+   `python -m app.worker --once`.
+
+## CommerceBackupJobFailed
+
+**Significado**: um Job `pgbackrest-full`, `pgbackrest-diff` ou
+`pgbackrest-check` terminou com falha (`kube_job_status_failed > 0`).
+
+1. Identifique o Job e leia os logs:
+   `kubectl -n commerce get jobs | grep pgbackrest` e
+   `kubectl -n commerce logs job/<job> --tail=200`.
+2. Verifique o estado da stanza e do arquivamento de WAL:
+   `make backup-info` e
+   `SELECT archived_count, failed_count, last_failed_wal FROM pg_stat_archiver;`.
+3. Causas comuns: repositório S3 inacessível/credenciais expiradas, PVC do
+   repositório cheio, cifra/`repo1-s3-uri-style` inválidos (aceitos:
+   `repo1-cipher-type=none|aes-256-cbc`, `repo1-s3-uri-style=host|path`), ou
+   WAL ausente/quebrado no `check`.
+4. Se for o `check` e houver backup íntegro, rode `make backup-full` para uma
+   nova base e depois `make backup-check`; se o repositório estiver corrompido,
+   siga o procedimento de restore para uma instância nova
+   ([`BACKUP.md`](BACKUP.md)).
+5. Recrie o Job manualmente (`kubectl -n commerce create job
+   --from=cronjob/<cronjob> <nome>`), valide sucesso e registre o incidente.
+
+## CommerceBackupFullStale
+
+**Significado**: não há backup **full** bem-sucedido do `pgbackrest-full` há
+mais de 8 dias (a agenda é semanal aos domingos 02:00 UTC).
+
+1. Verifique os CronJobs e Jobs recentes:
+   `kubectl -n commerce get cronjob,jobs | grep pgbackrest` e
+   `kubectl -n commerce describe cronjob pgbackrest-full`.
+2. Cheque `lastScheduleTime`/`lastSuccessfulTime`, a suspensão do CronJob
+   (`spec.suspend`), e eventos do namespace.
+3. Se o Job falhou, trate `CommerceBackupJobFailed` primeiro. Se nunca rodou,
+   valide o bootstrap da stanza (`make backup-bootstrap` / Job
+   `pgbackrest-stanza-create` do Argo CD).
+4. Rode um backup completo sob demanda (`make backup-full` ou
+   `kubectl -n commerce create job --from=cronjob/pgbackrest-full
+   pgbackrest-full-manual`), aguarde conclusão e confirme `status: ok` em
+   `make backup-info`. Enquanto não houver full recente, evite mudanças de
+   schema e considere um restore drill.
+5. Revise alertas de `CommerceBackupDiffStale`/`CommerceBackupJobFailed` e o
+   espaço do repositório (`df -h` no PVC local ou métricas do bucket).
+
+## CommerceBackupDiffStale
+
+**Significado**: não há backup **diferencial** bem-sucedido do
+`pgbackrest-diff` há mais de 50 horas (roda de segunda a sábado às 02:30 UTC;
+o domingo é coberto pelo full, logo o intervalo normal chega a ~48 h).
+
+1. Verifique `kubectl -n commerce get cronjob pgbackrest-diff -o yaml` e Jobs
+   recentes; confirme se o CronJob está ativo e não suspenso.
+2. Se os diffs falharam, siga `CommerceBackupJobFailed`. Se o repositório
+   estourou a retenção (`repo1-retention-diff=7`, produção 14), um diff pode
+   falhar por não encontrar o full base — confirme `make backup-info`.
+3. Dispare um diff manual (`make backup-diff` ou
+   `kubectl -n commerce create job --from=cronjob/pgbackrest-diff
+   pgbackrest-diff-manual`) e valide a conclusão.
+4. Se o horário do CronJob coincidir com janela de manutenção, reagende-a ou
+   documente a exceção; o alerta espera 30 min após o limite de 50 h.

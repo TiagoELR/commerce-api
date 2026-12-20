@@ -46,9 +46,12 @@ O CI falha se o arquivo renderizado estiver desatualizado.
 | `CommerceApiSLOSlowBurn` | burn > 6x em 1h **e** 6h por 15m | warning | Ticket/plantão; investigar tendência |
 | `CommerceApiSLOLatencyBreach` | p95 > 500 ms por 10m | warning | Revisar dependências e capacity |
 
-Os alertas operacionais complementares (pods, 5xx, pool de banco, checkout,
-webhooks, outbox, migração e “pedidos sem pagamento”) continuam ativos; cada um
-aponta para uma âncora de [`RUNBOOKS.md`](RUNBOOKS.md).
+Os alertas operacionais complementares (pods/readiness, worker, 5xx, pool de
+banco, checkout, webhooks, outbox, migração, backup pgBackRest e “pedidos sem
+pagamento”) continuam ativos; cada um aponta para uma âncora de
+[`RUNBOOKS.md`](RUNBOOKS.md). A disponibilidade dos backups (RPO ≤ 1 min via
+WAL contínuo, full semanal e diff diário) é tratada como objetivo operacional
+com alertas próprios, revisada junto aos SLOs.
 
 ## Política de orçamento de erro
 

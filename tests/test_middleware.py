@@ -6,19 +6,23 @@ import json
 
 from httpx import AsyncClient
 
-from app.core.middleware import BodySizeLimitMiddleware
+from app.core.middleware import BodySizeLimitMiddleware, HealthExemptTrustedHostMiddleware
 from tests.helpers import API
 
 
-def _scope(*, headers: list[tuple[bytes, bytes]] | None = None) -> dict:
+def _scope(
+    *,
+    headers: list[tuple[bytes, bytes]] | None = None,
+    path: str = "/upload",
+) -> dict:
     return {
         "type": "http",
         "asgi": {"version": "3.0"},
         "http_version": "1.1",
         "method": "POST",
         "scheme": "http",
-        "path": "/upload",
-        "raw_path": b"/upload",
+        "path": path,
+        "raw_path": path.encode(),
         "query_string": b"",
         "root_path": "",
         "headers": headers or [],
@@ -119,6 +123,37 @@ async def test_request_body_limit_integration_and_headers(client: AsyncClient) -
     payload = response.json()
     assert payload["code"] == "REQUEST_BODY_TOO_LARGE"
     assert payload["request_id"] == "oversize-1"
+
+
+async def test_health_probes_bypass_host_allowlist_but_api_does_not() -> None:
+    calls: list[str] = []
+
+    async def inner(scope, receive, send) -> None:  # type: ignore[no-untyped-def]
+        calls.append(scope["path"])
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"ok"})
+
+    async def receive() -> dict:
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def run(path: str, host: str) -> int:
+        messages: list[dict] = []
+
+        async def send(message: dict) -> None:
+            messages.append(message)
+
+        middleware = HealthExemptTrustedHostMiddleware(inner, allowed_hosts=["api.example.com"])
+        await middleware(  # type: ignore[arg-type]
+            _scope(path=path, headers=[(b"host", host.encode())]), receive, send
+        )
+        return _response(messages)[0]
+
+    # Kubelet probes use the pod IP as Host, not the public ALLOWED_HOSTS entry.
+    assert await run("/health/live", "10.0.0.7:8000") == 200
+    assert await run("/health/ready", "10.0.0.7:8000") == 200
+    assert await run("/api/v1/orders", "10.0.0.7:8000") == 400
+    assert await run("/api/v1/orders", "api.example.com") == 200
+    assert calls == ["/health/live", "/health/ready", "/api/v1/orders"]
 
 
 async def test_request_id_is_propagated_and_sanitized(client: AsyncClient) -> None:

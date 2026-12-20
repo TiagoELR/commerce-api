@@ -107,7 +107,7 @@ make test        # ou: uv run pytest -q
 make cov         # cobertura com gate de 70%
 ```
 
-Cobertura atual (300 testes, ~97% de cobertura de branches): fluxo de
+Cobertura atual (301 testes, ~97% de cobertura de branches): fluxo de
 cadastro/verificação/reenvio/login, rotação e reuso de refresh, rotação de
 chaves JWT (`kid` obrigatório, rejeição sem `kid`), revogação de access tokens
 por `session_version`, logout com denylist, reset de senha (tokens pendentes
@@ -124,7 +124,8 @@ checkout, testes de concorrência (overselling, `max_uses`, webhooks duplicados,
 corrida cancelamento x pagamento, criação de carrinho e rotação de refresh),
 rate limit fail-open/fail-closed e por usuário, health check degradado
 (Postgres/Redis), validação de configuração de produção, headers de
-segurança/HSTS e docs ocultos em produção, headers automáticos de depreciação
+segurança/HSTS e docs ocultos em produção, isenção de Host em probes de
+health sem afrouxar rotas de API, headers automáticos de depreciação
 (`Deprecation`/`Sunset`/`Link`) com contrato OpenAPI/CORS, entrega de e-mail
 (console, SMTP com starttls/login e links), circuit breaker/timeout SMTP,
 bootstrap de observabilidade (OTLP, Sentry, tracing e shutdown), feature flags,
@@ -387,6 +388,7 @@ make cluster-forward   # ingress 8080/8443, Grafana 3000, Prometheus 9090,
 
 make k8s-deploy        # build da API + apply do overlay commerce
 make k8s-validate      # kustomize v5.8.3 + kubeconform v0.8.0 (offline, inclui platform)
+make k8s-config-check  # ConfigMaps renderizados validados contra os guardrails do Settings
 make backup-info       # stanza, backups e WAL arquivado
 make backup-full       # backup completo sob demanda
 make restore-drill     # restaura em PVC/pod temporário, valida e limpa
@@ -401,9 +403,14 @@ e Grafana consultando Prometheus/Tempo/Loki. Detalhes e endpoints em
 
 Em produção auto-gerenciada, o overlay `deploy/k8s/backup/overlays/production`
 troca o repositório POSIX por S3-compatível (AWS S3, Ceph, SeaweedFS) com
-cifra AES-256. Para entrega contínua, `deploy/gitops/` contém `AppProject` e
-`Application` do **Argo CD** (Apache-2.0) com hooks de migração (`PreSync`) e
-do stanza (`PostSync`).
+cifra `aes-256-cbc`, retenção de 4 full + 14 diff e WAL limitado por geração.
+Alertas de backup (`CommerceBackupJobFailed`, `CommerceBackupFullStale`,
+`CommerceBackupDiffStale`), de pods/worker (`CommerceApiPodNotReady`,
+`CommerceWorkerDown`) e todos os demais têm runbooks em
+[docs/RUNBOOKS.md](docs/RUNBOOKS.md); `make k8s-config-check` garante que os
+overlays renderizados iniciariam dentro dos guardrails. Para entrega contínua,
+`deploy/gitops/` contém `AppProject` e `Application` do **Argo CD**
+(Apache-2.0) com hooks de migração (`PreSync`) e do stanza (`PostSync`).
 
 ## Documentação
 

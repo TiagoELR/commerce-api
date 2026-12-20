@@ -36,6 +36,8 @@ jobs:
       TEST_DATABASE_URL: postgresql+asyncpg://commerce:commerce@localhost:5432/commerce_test
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: astral-sh/setup-uv@v10
         with:
           version: "0.13.15"
@@ -63,6 +65,11 @@ jobs:
         run: |
           uv run python scripts/render_prometheus_rules.py
           git diff --exit-code deploy/observability/prometheus-rules-local.yaml
+      - name: Install kustomize
+        run: |
+          curl -fsSL "https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2Fv5.8.3/kustomize_v5.8.3_linux_amd64.tar.gz" | sudo tar -xz -C /usr/local/bin kustomize
+      - name: Validate rendered overlay ConfigMaps against settings guardrails
+        run: uv run python scripts/validate_manifest_config.py
       - name: Upload coverage
         if: always()
         uses: actions/upload-artifact@v4
@@ -83,6 +90,8 @@ jobs:
       pull-requests: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Dependency review
         if: github.event_name == 'pull_request'
         uses: actions/dependency-review-action@v5
@@ -103,6 +112,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: astral-sh/setup-uv@v10
         with:
           version: "0.13.15"
@@ -126,6 +137,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: Install oasdiff
         run: |
           curl -fsSL "https://github.com/oasdiff/oasdiff/releases/download/v1.46.0/oasdiff_1.46.0_linux_amd64.tar.gz" | sudo tar -xz -C /usr/local/bin oasdiff
@@ -167,7 +179,7 @@ jobs:
           --health-retries 20
     env:
       SECRET_KEY: dast-secret-key-with-at-least-32-characters
-      ENVIRONMENT: staging
+      ENVIRONMENT: local
       DATABASE_URL: postgresql+asyncpg://commerce:commerce@localhost:5432/commerce
       REDIS_URL: redis://localhost:6379/0
       ALLOWED_HOSTS: '["localhost","127.0.0.1"]'
@@ -177,6 +189,8 @@ jobs:
       RATE_LIMIT_ENABLED: "false"
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: astral-sh/setup-uv@v10
         with:
           version: "0.13.15"
@@ -217,6 +231,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Install kustomize and kubeconform
         run: |
           curl -fsSL "https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2Fv5.8.3/kustomize_v5.8.3_linux_amd64.tar.gz" | sudo tar -xz -C /usr/local/bin kustomize
@@ -234,6 +250,8 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: docker/setup-buildx-action@v3
       - name: Image metadata
         id: meta

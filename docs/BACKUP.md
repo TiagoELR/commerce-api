@@ -43,14 +43,19 @@ provedor e não aplique este overlay.
 | `pgbackrest-check` | Diário 04:00 | `check` (config + arquivo WAL) | — |
 
 - WAL é arquivado continuamente com `archive_timeout=60`: **RPO ≤ 1 minuto**.
+- A retenção de WAL é limitada à mesma geração dos backups:
+  `repo1-retention-archive=2` + `repo1-retention-archive-type=full` no local
+  (e `4` em produção), evitando crescimento ilimitado do repositório.
 - Todos os CronJobs usam `concurrencyPolicy: Forbid` e retêm histórico limitado.
-- Em produção (S3) a retenção sobe para 4 full + 14 diff.
+- Em produção (S3) a retenção sobe para 4 full + 14 diff, com arquivamento de
+  WAL para 4 gerações full.
 - O restore completo é exercitado pelo `scripts/restore-drill.sh`; a meta de
   **RTO** é de até 30 minutos para o banco de tamanho atual.
 - Um drill lógico automatizado (`scripts/ci_restore_drill.sh`, dump/restore em
-  banco limpo com comparação de contagens incluindo `audit_logs`) roda
-  semanalmente no workflow `.github/workflows/restore-drill.yml` (domingos
-  04:00 UTC); em produção valide também o PITR do provedor/CNPG.
+  banco limpo com comparação de contagens incluindo `audit_logs` e igualdade
+  do `alembic_version` entre origem e restauração) roda semanalmente no
+  workflow `.github/workflows/restore-drill.yml` (domingos 04:00 UTC); em
+  produção valide também o PITR do provedor/CNPG.
 
 ## Operação local (Kubernetes)
 
@@ -121,6 +126,13 @@ O pod do PostgreSQL (e qualquer pod que execute pgBackRest) precisa montar
 pgBackRest lê opções de variáveis `PGBACKREST_*` (opção em maiúsculas com `-`
 trocado por `_`).
 
+Opções específicas do overlay de produção (valores validados pela documentação
+do pgBackRest):
+
+- `repo1-cipher-type=aes-256-cbc` (valores aceitos: `none` ou `aes-256-cbc`).
+- `repo1-s3-uri-style=host` para AWS S3 (`bucket.endpoint`, padrão) ou `path`
+  para Ceph RGW/SeaweedFS (`endpoint/bucket`).
+
 Recomendações:
 
 - Ative versionamento e bloqueio de objetos (object lock) no bucket.
@@ -132,9 +144,16 @@ Recomendações:
 
 ## Monitoramento
 
-- Alerte quando um Job de `pgbackrest-full`, `pgbackrest-diff` ou
-  `pgbackrest-check` falhar (`kube_job_status_failed{job_name=~"pgbackrest-.*"}`
-  ou equivalente do seu stack de métricas).
+- Alertas já definidos em `deploy/observability/prometheus-rules.yaml`:
+  - `CommerceBackupJobFailed` (crítico): `kube_job_status_failed` > 0 em
+    `pgbackrest-(full|diff|check).*`;
+  - `CommerceBackupFullStale` (crítico): último full bem-sucedido há mais de
+    8 dias (`kube_cronjob_status_last_successful_time`);
+  - `CommerceBackupDiffStale` (aviso): último diff bem-sucedido há mais de
+    50 horas (cobre o intervalo do domingo, em que roda o full).
+  Runbooks correspondentes em [`RUNBOOKS.md`](RUNBOOKS.md).
+- Em stacks externos sem essas métricas do kube-state-metrics, alerte de forma
+  equivalente (por exemplo `pgbackrest info --output=json` em um exporter).
 - Verifique atraso de arquivamento no Postgres:
 
 ```sql

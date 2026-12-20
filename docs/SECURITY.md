@@ -59,6 +59,11 @@
   `webhook_tolerance_seconds` inteiro positivo em `PAYMENT_PROVIDER_OPTIONS`.
 - Webhooks de pagamento só são aceitos no endpoint do provider configurado,
   validam valor/moeda do pedido e não marcam eventos órfãos como processados.
+- Os ConfigMaps renderizados dos overlays `local`, `staging` e `production` são
+  validados no CI e localmente (`scripts/validate_manifest_config.py` /
+  `make k8s-config-check`): o comando falha se alguma configuração pudesse
+  iniciar fora dos guardrails ou se `ALLOWED_HOSTS`/CORS/`FRONTEND_URL` de
+  produção divergirem do domínio esperado.
 
 ## API keys B2B
 
@@ -122,7 +127,11 @@
 
 - CORS restrito por origem explícita; credenciais permitidas apenas para as
   origens configuradas.
-- `TrustedHostMiddleware` com hosts explícitos em produção.
+- `HealthExemptTrustedHostMiddleware` (subclasse de `TrustedHostMiddleware`)
+  com hosts explícitos em produção; apenas `GET /health/live` e
+  `/health/ready` ficam isentos da validação de `Host` para que probes do
+  kubelet usem o IP do pod sem depender de `ALLOWED_HOSTS`. As rotas de API
+  continuam rejeitando hosts não listados.
 - Headers: `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`,
   `Content-Security-Policy`, `Cache-Control: no-store` e HSTS em produção.
   Request ID, headers de segurança e limite de corpo são middlewares ASGI puros

@@ -15,6 +15,9 @@ data:
     repo1-path=/var/lib/pgbackrest
     repo1-retention-full=2
     repo1-retention-diff=7
+    # Keep WAL for the same two full backup generations (bounded archive size).
+    repo1-retention-archive=2
+    repo1-retention-archive-type=full
     log-path=/var/log/pgbackrest
     log-level-console=info
     log-level-file=detail

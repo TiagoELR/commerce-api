@@ -17,8 +17,11 @@ deploy/gitops/
 Recursos gerados pelo kustomize que o Argo CD entrega:
 
 - `deploy/k8s/overlays/staging` (2 réplicas, `ENVIRONMENT=staging`,
-  `ADMIN_MFA_REQUIRED=true`) e `deploy/k8s/overlays/production` (base + patches
-  de produção, incluindo PgBouncer);
+  `ADMIN_MFA_REQUIRED=true`, PDB com `minAvailable: 1`) e
+  `deploy/k8s/overlays/production` (base + patches de produção, incluindo
+  PgBouncer; `ALLOWED_HOSTS`/`CORS_ORIGINS`/`FRONTEND_URL` alinhados ao
+  ingress `api.example.com` do `patch-ingress.yaml` e
+  `PAYMENT_PROVIDER=stripe`);
 - Job de migração com hook `PreSync` (`deploy/k8s/base/migration-job.yaml`), ou
   seja, roda antes do rollout e é recriado a cada sync;
 - Job `pgbackrest-stanza-create` com hook `PostSync` quando o overlay de backup
@@ -99,7 +102,10 @@ O job `manifests` do CI instala versões fixas de `kustomize` (v5.8.3) e
   `overlays/production`, overlays de backup, `platform` e
   `platform/overlays/observability-production`;
 - `kubeconform -strict` contra schemas Kubernetes 1.34;
-- `deploy/gitops` validado com `-ignore-missing-schemas` (CRDs do Argo CD).
+- `deploy/gitops` validado com `-ignore-missing-schemas` (CRDs do Argo CD);
+- no job `quality`, `scripts/validate_manifest_config.py` valida os ConfigMaps
+  renderizados de `local`, `staging` e `production` contra `Settings`
+  (`make k8s-config-check` localmente).
 
 A promoção de imagens é feita por `.github/workflows/deploy.yml` (verificação
 cosign, pin da tag no overlay, commit em `main`, espera do Argo CD e revert

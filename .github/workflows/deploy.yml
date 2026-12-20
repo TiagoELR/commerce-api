@@ -31,6 +31,10 @@ jobs:
     # Configure required reviewers/secrets per GitHub Environment
     # (staging: auto, production: manual approval + protected branch).
     environment: ${{ inputs.environment }}
+    env:
+      # Contexto `secrets` não pode ser usado diretamente em `if`; exponha via env.
+      ARGOCD_SERVER: ${{ secrets.ARGOCD_SERVER }}
+      ARGOCD_AUTH_TOKEN: ${{ secrets.ARGOCD_AUTH_TOKEN }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -68,6 +72,7 @@ jobs:
         env:
           ENVIRONMENT: ${{ inputs.environment }}
           IMAGE_TAG: ${{ inputs.image_tag }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -78,26 +83,34 @@ jobs:
           fi
           git add "deploy/k8s/overlays/${ENVIRONMENT}/kustomization.yaml"
           git commit -m "chore(deploy): promote ${IMAGE_TAG} to ${ENVIRONMENT} [skip ci]"
-          git push origin HEAD:main
+          git push origin "HEAD:${DEFAULT_BRANCH}"
           echo "changed=true" >> "$GITHUB_OUTPUT"
 
       - name: Wait for Argo CD sync
-        if: steps.promote.outputs.changed == 'true' && secrets.ARGOCD_SERVER != ''
+        if: steps.promote.outputs.changed == 'true' && env.ARGOCD_SERVER != ''
         env:
-          ARGOCD_SERVER: ${{ secrets.ARGOCD_SERVER }}
-          ARGOCD_AUTH_TOKEN: ${{ secrets.ARGOCD_AUTH_TOKEN }}
           APP: commerce-${{ inputs.environment }}
         run: |
           curl -fsSL https://github.com/argoproj/argo-cd/releases/download/v2.13.3/argocd-linux-amd64 -o /usr/local/bin/argocd
           chmod +x /usr/local/bin/argocd
-          argocd app wait "$APP" --sync --health --timeout 600
+          argocd app wait "$APP" \
+            --server "$ARGOCD_SERVER" \
+            --auth-token "$ARGOCD_AUTH_TOKEN" \
+            --grpc-web \
+            --sync --health --timeout 600
+
+      - name: Warn when Argo CD is not configured
+        if: steps.promote.outputs.changed == 'true' && env.ARGOCD_SERVER == ''
+        run: |
+          echo "::warning::ARGOCD_SERVER is not configured; skipping sync wait. The GitOps controller will reconcile the promotion asynchronously."
 
       - name: Roll back promotion on failed sync
         if: failure() && steps.promote.outputs.changed == 'true'
         env:
           ENVIRONMENT: ${{ inputs.environment }}
           IMAGE_TAG: ${{ inputs.image_tag }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           git revert --no-edit HEAD
-          git push origin HEAD:main
+          git push origin "HEAD:${DEFAULT_BRANCH}"
           echo "::error::Sync failed; revert commit pushed for ${ENVIRONMENT} (${IMAGE_TAG})."

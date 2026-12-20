@@ -25,6 +25,14 @@ for table in alembic_version users products orders order_items idempotency_keys 
   echo "ok ${table}=${restore_count}"
 done
 
+source_version=$(psql -d "$SOURCE_DB" -tAc "SELECT version_num FROM alembic_version")
+restore_version=$(psql -d "$RESTORE_DB" -tAc "SELECT version_num FROM alembic_version")
+if [ "$source_version" != "$restore_version" ] || [ -z "$restore_version" ]; then
+  echo "alembic_version mismatch: source=${source_version} restore=${restore_version}" >&2
+  exit 1
+fi
+echo "ok alembic_version=${restore_version}"
+
 if [ "$(psql -d "$RESTORE_DB" -tAc "SELECT count(*) FROM users")" -lt 1 ]; then
   echo "restore verification requires at least one seeded user" >&2
   exit 1

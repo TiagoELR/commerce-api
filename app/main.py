@@ -9,7 +9,6 @@ from pathlib import Path
 import structlog
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.openapi.docs import get_swagger_ui_html
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
@@ -24,6 +23,7 @@ from app.core.logging import configure_logging
 from app.core.metrics import register_db_pool_metrics, set_api_info
 from app.core.middleware import (
     BodySizeLimitMiddleware,
+    HealthExemptTrustedHostMiddleware,
     RequestContextMiddleware,
     SecurityHeadersMiddleware,
 )
@@ -79,7 +79,10 @@ def create_app() -> FastAPI:
     app.add_middleware(DeprecationHeadersMiddleware)
     app.add_middleware(BodySizeLimitMiddleware, max_body_bytes=settings.max_request_body_bytes)
     app.add_middleware(SecurityHeadersMiddleware)
-    app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.allowed_hosts)
+    app.add_middleware(
+        HealthExemptTrustedHostMiddleware,
+        allowed_hosts=settings.allowed_hosts,
+    )
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,
