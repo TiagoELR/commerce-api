@@ -43,7 +43,8 @@ exigem `/api/v2`).
   Actions referenciadas em refs válidas e atualizadas (`checkout@v7`,
   `upload-artifact@v7`, `setup-uv@v10.4.2`, `trivy-action@v0.36.0`,
   `dependency-review-action@v5.0.1`, `cosign-installer@v4.1.4` e actions
-  Docker nas majors atuais).
+  Docker nas majors atuais); Dependabot atualizado para `uv` `0.14.0`
+  (alinhado à imagem do `Dockerfile`) e para o grupo de dependências Python.
 - SAST: Semgrep atualizado para `1.190.0` e executado em Python 3.12 no CI
   (o runner passou a usar Python 3.14, incompatível com a versão anterior);
   falso positivo do identificador de cache de API key suprimido com
