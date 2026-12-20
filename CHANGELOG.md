@@ -40,9 +40,28 @@ exigem `/api/v2`).
   `ci.yml`/`load-smoke.yml`/`restore-drill.yml` usam
   `persist-credentials: false`, o job `dast` e o `load-smoke` rodam com
   `ENVIRONMENT=local`, e load-smoke/restore-drill ganharam `concurrency`.
+  Actions referenciadas em refs válidas e atualizadas (`checkout@v7`,
+  `upload-artifact@v7`, `setup-uv@v10.4.2`, `trivy-action@v0.36.0`,
+  `dependency-review-action@v5.0.1`, `cosign-installer@v4.1.4` e actions
+  Docker nas majors atuais).
+- SAST: Semgrep atualizado para `1.190.0` e executado em Python 3.12 no CI
+  (o runner passou a usar Python 3.14, incompatível com a versão anterior);
+  falso positivo do identificador de cache de API key suprimido com
+  justificativa no código.
+- Supply chain: manifests de observabilidade (Grafana, Loki, Tempo) passam a
+  usar `readOnlyRootFilesystem: true` com volume `/tmp` dedicado; Promtail,
+  metrics-server e ingress-nginx recebem `securityContext` em nível de pod.
+  Exceções aceitas do scan Trivy ficam documentadas por arquivo/check em
+  `.trivyignore.yaml` e o bootstrap local recria os Jobs imutáveis do
+  ingress-nginx antes do apply.
 - Documentação (`DEPLOYMENT`, `BACKUP`, `OBSERVABILITY`, `RUNBOOKS`,
   `DELIVERY`, `GITOPS`, `SECURITY`, `SLO`, `CHANGE_MANAGEMENT`) e README
   atualizados.
+- Repositório publicado em `TiagoELR/commerce-api`: `CODEOWNERS`, GitOps
+  (`repoURL`), overlays, Kyverno, runbooks do Prometheus e docs apontam para o
+  owner/repositório reais; imagens GHCR usam `ghcr.io/tiagoelr/commerce-api` e
+  o CI/promoção normalizam `github.repository` para minúsculas antes de
+  publicar, verificar e fixar a tag.
 
 ### Correções de prontidão (Fase 3)
 

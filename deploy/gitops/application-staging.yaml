@@ -10,7 +10,7 @@ metadata:
 spec:
   project: commerce
   source:
-    repoURL: https://github.com/your-org/commerce-api.git
+    repoURL: https://github.com/TiagoELR/commerce-api.git
     targetRevision: main
     path: deploy/k8s/overlays/staging
   destination:

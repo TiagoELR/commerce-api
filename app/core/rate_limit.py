@@ -77,6 +77,8 @@ def _api_key_identifier(request: Request) -> str | None:
     if not raw_key:
         return None
     # Never put the raw key in Redis (or logs); hash it first.
+    # Not a Flask route: this is a Redis key, not an HTML response.
+    # nosemgrep
     return f"api_key:{hash_token(raw_key)}"
 
 

@@ -62,7 +62,7 @@ spec:
           annotations:
             summary: "Availability SLO fast burn (14.4x)"
             description: "Error budget is burning {{ $value | humanize }}x over 5m/1h."
-            runbook_url: "https://github.com/your-org/commerce-api/blob/main/docs/RUNBOOKS.md#commerceapislofastburn"
+            runbook_url: "https://github.com/TiagoELR/commerce-api/blob/main/docs/RUNBOOKS.md#commerceapislofastburn"
 
         - alert: CommerceApiSLOSlowBurn
           expr: |
@@ -75,7 +75,7 @@ spec:
           annotations:
             summary: "Availability SLO slow burn (6x)"
             description: "Error budget is burning {{ $value | humanize }}x over 1h/6h."
-            runbook_url: "https://github.com/your-org/commerce-api/blob/main/docs/RUNBOOKS.md#commerceapisloslowburn"
+            runbook_url: "https://github.com/TiagoELR/commerce-api/blob/main/docs/RUNBOOKS.md#commerceapisloslowburn"
 
         - alert: CommerceApiSLOLatencyBreach
           expr: commerce_api:slo_latency_p95_5m > 0.5
@@ -85,7 +85,7 @@ spec:
           annotations:
             summary: "p95 latency above 500ms SLO"
             description: "p95 is {{ $value | humanizeDuration }} over 5m."
-            runbook_url: "https://github.com/your-org/commerce-api/blob/main/docs/RUNBOOKS.md#commerceapislolatencybreach"
+            runbook_url: "https://github.com/TiagoELR/commerce-api/blob/main/docs/RUNBOOKS.md#commerceapislolatencybreach"
 
     - name: commerce-api.availability
       rules:
@@ -97,7 +97,7 @@ spec:
           annotations:
             summary: "commerce-api instance is down"
             description: "Prometheus cannot scrape {{ $labels.instance }}."
-            runbook_url: "https://github.com/your-org/commerce-api/blob/main/docs/RUNBOOKS.md#commerceapidown"
+            runbook_url: "https://github.com/TiagoELR/commerce-api/blob/main/docs/RUNBOOKS.md#commerceapidown"
 
         - alert: CommerceApiHigh5xxRate
           expr: |
@@ -111,7 +111,7 @@ spec:
           annotations:
             summary: "5xx rate above 1%"
             description: "Error ratio is {{ $value | humanizePercentage }} over 5m."
-            runbook_url: "https://github.com/your-org/commerce-api/blob/main/docs/RUNBOOKS.md#commerceapihigh5xxrate"
+            runbook_url: "https://github.com/TiagoELR/commerce-api/blob/main/docs/RUNBOOKS.md#commerceapihigh5xxrate"
 
         - alert: CommerceApiLatencyP95High
           expr: |
@@ -127,7 +127,7 @@ spec:
           annotations:
             summary: "p95 latency above 1s"
             description: "p95 is {{ $value | humanizeDuration }} over 5m."
-            runbook_url: "https://github.com/your-org/commerce-api/blob/main/docs/RUNBOOKS.md#commerceapilatencyp95high"
+            runbook_url: "https://github.com/TiagoELR/commerce-api/blob/main/docs/RUNBOOKS.md#commerceapilatencyp95high"
 
         - alert: CommerceApiPodNotReady
           expr: |
@@ -145,7 +145,7 @@ spec:
           annotations:
             summary: "commerce-api pod is not ready"
             description: "Pod {{ $labels.pod }} has readiness=false for 5m; check probes, dependencies and events."
-            runbook_url: "https://github.com/your-org/commerce-api/blob/main/docs/RUNBOOKS.md#commerceapipodnotready"
+            runbook_url: "https://github.com/TiagoELR/commerce-api/blob/main/docs/RUNBOOKS.md#commerceapipodnotready"
 
         - alert: CommerceWorkerDown
           expr: up{job="commerce-worker"} == 0
@@ -155,7 +155,7 @@ spec:
           annotations:
             summary: "commerce-worker is not being scraped"
             description: "Prometheus cannot scrape the outbox worker ({{ $labels.instance }})."
-            runbook_url: "https://github.com/your-org/commerce-api/blob/main/docs/RUNBOOKS.md#commerceworkerdown"
+            runbook_url: "https://github.com/TiagoELR/commerce-api/blob/main/docs/RUNBOOKS.md#commerceworkerdown"
 
     - name: commerce-api.dependencies
       rules:
@@ -171,7 +171,7 @@ spec:
           annotations:
             summary: "Database pool above 80% utilization"
             description: "Checked-out connections are {{ $value | humanizePercentage }} of pool size."
-            runbook_url: "https://github.com/your-org/commerce-api/blob/main/docs/RUNBOOKS.md#commerceapidbpoolsaturated"
+            runbook_url: "https://github.com/TiagoELR/commerce-api/blob/main/docs/RUNBOOKS.md#commerceapidbpoolsaturated"
 
         - alert: CommerceApiDBPoolOverflow
           expr: sum(commerce_db_pool_connections{job="commerce-api",state="overflow"}) > 0
@@ -181,7 +181,7 @@ spec:
           annotations:
             summary: "Database pool is overflowing"
             description: "Overflow connections are in use; consider raising DB_POOL_SIZE or max_connections."
-            runbook_url: "https://github.com/your-org/commerce-api/blob/main/docs/RUNBOOKS.md#commerceapidbpooloverflow"
+            runbook_url: "https://github.com/TiagoELR/commerce-api/blob/main/docs/RUNBOOKS.md#commerceapidbpooloverflow"
 
     - name: commerce-api.business
       rules:
@@ -197,7 +197,7 @@ spec:
           annotations:
             summary: "More than 20% of checkouts are failing"
             description: "Failure ratio is {{ $value | humanizePercentage }} over 10m."
-            runbook_url: "https://github.com/your-org/commerce-api/blob/main/docs/RUNBOOKS.md#commerceapicheckoutfailurerate"
+            runbook_url: "https://github.com/TiagoELR/commerce-api/blob/main/docs/RUNBOOKS.md#commerceapicheckoutfailurerate"
 
         - alert: CommerceApiWebhookFailures
           expr: |
@@ -213,7 +213,7 @@ spec:
           annotations:
             summary: "Payment webhooks are being rejected"
             description: "Provider={{ $labels.provider }} result={{ $labels.result }}."
-            runbook_url: "https://github.com/your-org/commerce-api/blob/main/docs/RUNBOOKS.md#commerceapiwebhookfailures"
+            runbook_url: "https://github.com/TiagoELR/commerce-api/blob/main/docs/RUNBOOKS.md#commerceapiwebhookfailures"
 
         - alert: CommerceApiOutboxDeadLetters
           expr: |
@@ -227,7 +227,7 @@ spec:
           annotations:
             summary: "Outbox messages exhausted retries"
             description: "Topic={{ $labels.topic }}. Inspect commerce-worker logs and outbox_messages."
-            runbook_url: "https://github.com/your-org/commerce-api/blob/main/docs/RUNBOOKS.md#commerceapioutboxdeadletters"
+            runbook_url: "https://github.com/TiagoELR/commerce-api/blob/main/docs/RUNBOOKS.md#commerceapioutboxdeadletters"
 
         - alert: CommerceApiOutboxBacklog
           expr: |
@@ -238,7 +238,7 @@ spec:
           annotations:
             summary: "Outbox backlog above 50 pending messages"
             description: "{{ $value | humanize }} messages are waiting; check worker health and delivery latency."
-            runbook_url: "https://github.com/your-org/commerce-api/blob/main/docs/RUNBOOKS.md#commerceapioutboxbacklog"
+            runbook_url: "https://github.com/TiagoELR/commerce-api/blob/main/docs/RUNBOOKS.md#commerceapioutboxbacklog"
 
         - alert: CommerceApiWebhookDeliveryFailures
           expr: |
@@ -258,7 +258,7 @@ spec:
           annotations:
             summary: "More than 20% of webhook deliveries are failing"
             description: "{{ $value | humanizePercentage }} of attempts ended in retry or dead-letter over 10m."
-            runbook_url: "https://github.com/your-org/commerce-api/blob/main/docs/RUNBOOKS.md#commerceapiwebhookdeliveryfailures"
+            runbook_url: "https://github.com/TiagoELR/commerce-api/blob/main/docs/RUNBOOKS.md#commerceapiwebhookdeliveryfailures"
 
         - alert: CommerceApiWebhookDeliveryLatency
           expr: |
@@ -276,7 +276,7 @@ spec:
           annotations:
             summary: "Webhook delivery p95 above 5s"
             description: "p95 is {{ $value | humanizeDuration }} over 5m; endpoints may be slow or timing out."
-            runbook_url: "https://github.com/your-org/commerce-api/blob/main/docs/RUNBOOKS.md#commerceapiwebhookdeliverylatency"
+            runbook_url: "https://github.com/TiagoELR/commerce-api/blob/main/docs/RUNBOOKS.md#commerceapiwebhookdeliverylatency"
 
         - alert: CommerceApiMigrationFailed
           expr: |
@@ -286,7 +286,7 @@ spec:
           annotations:
             summary: "Database migration job failed"
             description: "Job={{ $labels.job_name }} failed. Roll back the release and inspect migration logs."
-            runbook_url: "https://github.com/your-org/commerce-api/blob/main/docs/RUNBOOKS.md#commerceapimigrationfailed"
+            runbook_url: "https://github.com/TiagoELR/commerce-api/blob/main/docs/RUNBOOKS.md#commerceapimigrationfailed"
 
         - alert: CommerceApiNoPaidOrders
           expr: |
@@ -299,7 +299,7 @@ spec:
           annotations:
             summary: "Orders created but none paid in the last hour"
             description: "Check the payment provider, webhook endpoint and signature secret."
-            runbook_url: "https://github.com/your-org/commerce-api/blob/main/docs/RUNBOOKS.md#commerceapinopaidorders"
+            runbook_url: "https://github.com/TiagoELR/commerce-api/blob/main/docs/RUNBOOKS.md#commerceapinopaidorders"
 
     - name: commerce-api.backup
       rules:
@@ -315,7 +315,7 @@ spec:
           annotations:
             summary: "pgBackRest backup or check job failed"
             description: "Job={{ $labels.job_name }} failed. Inspect logs and the repository immediately."
-            runbook_url: "https://github.com/your-org/commerce-api/blob/main/docs/RUNBOOKS.md#commercebackupjobfailed"
+            runbook_url: "https://github.com/TiagoELR/commerce-api/blob/main/docs/RUNBOOKS.md#commercebackupjobfailed"
 
         - alert: CommerceBackupFullStale
           expr: |
@@ -330,7 +330,7 @@ spec:
           annotations:
             summary: "No successful pgBackRest full backup for 8 days"
             description: "The weekly full backup has not completed successfully in over 8 days."
-            runbook_url: "https://github.com/your-org/commerce-api/blob/main/docs/RUNBOOKS.md#commercebackupfullstale"
+            runbook_url: "https://github.com/TiagoELR/commerce-api/blob/main/docs/RUNBOOKS.md#commercebackupfullstale"
 
         - alert: CommerceBackupDiffStale
           expr: |
@@ -345,4 +345,4 @@ spec:
           annotations:
             summary: "No successful pgBackRest differential backup for 50 hours"
             description: "Differential backups run daily; the last success is older than 50 hours."
-            runbook_url: "https://github.com/your-org/commerce-api/blob/main/docs/RUNBOOKS.md#commercebackupdiffstale"
+            runbook_url: "https://github.com/TiagoELR/commerce-api/blob/main/docs/RUNBOOKS.md#commercebackupdiffstale"
