@@ -11,6 +11,12 @@ import app.worker as worker_module
 from app.core.config import get_settings
 
 
+@pytest.fixture(autouse=True)
+def _stub_observability(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(worker_module, "configure_observability", lambda **_kwargs: None)
+    monkeypatch.setattr(worker_module, "shutdown_observability", lambda: None)
+
+
 class _FakeEvent:
     def __init__(self) -> None:
         self._set = False
@@ -183,3 +189,62 @@ async def test_worker_survives_engine_dispose_failure(monkeypatch: pytest.Monkey
     await worker_module.run(once=False)
 
     assert events[0].is_set()
+
+
+async def test_worker_configures_observability_and_flushes_on_stop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events = _install_fake_asyncio(monkeypatch)
+    calls: list[tuple[str, dict[str, object] | None]] = []
+    disposed: list[bool] = []
+
+    async def fake_dispatch() -> int:
+        events[0].set()
+        return 1
+
+    async def dispose() -> None:
+        disposed.append(True)
+
+    monkeypatch.setattr(
+        worker_module,
+        "configure_observability",
+        lambda **kwargs: calls.append(("configure", kwargs)),
+    )
+    monkeypatch.setattr(
+        worker_module, "shutdown_observability", lambda: calls.append(("shutdown", None))
+    )
+    monkeypatch.setattr(worker_module, "start_http_server", lambda _port: None)
+    monkeypatch.setattr(worker_module, "dispatch_batch", fake_dispatch)
+    monkeypatch.setattr(worker_module, "dispose_engine", dispose)
+
+    await worker_module.run(once=False)
+
+    expected_name = f"{get_settings().otel_service_name}-worker"
+    assert calls == [("configure", {"service_name": expected_name}), ("shutdown", None)]
+    assert disposed == [True]
+
+
+async def test_worker_survives_observability_shutdown_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events = _install_fake_asyncio(monkeypatch)
+    disposed: list[bool] = []
+
+    async def fake_dispatch() -> int:
+        events[0].set()
+        return 1
+
+    async def dispose() -> None:
+        disposed.append(True)
+
+    def broken_shutdown() -> None:
+        raise RuntimeError("observability flush failed")
+
+    monkeypatch.setattr(worker_module, "shutdown_observability", broken_shutdown)
+    monkeypatch.setattr(worker_module, "start_http_server", lambda _port: None)
+    monkeypatch.setattr(worker_module, "dispatch_batch", fake_dispatch)
+    monkeypatch.setattr(worker_module, "dispose_engine", dispose)
+
+    await worker_module.run(once=False)
+
+    assert disposed == [True]

@@ -11,6 +11,11 @@ from prometheus_client import start_http_server
 
 from app.core.config import get_settings
 from app.core.logging import configure_logging
+from app.core.observability import (
+    configure_observability,
+    shutdown_observability,
+    worker_service_name,
+)
 from app.db.session import dispose_engine
 from app.services.outbox import dispatch_batch
 
@@ -20,6 +25,7 @@ logger = structlog.get_logger(__name__)
 async def run(*, once: bool = False) -> None:
     configure_logging()
     settings = get_settings()
+    configure_observability(service_name=worker_service_name(settings))
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
@@ -55,6 +61,10 @@ async def run(*, once: bool = False) -> None:
                 except TimeoutError:
                     pass
     finally:
+        try:
+            shutdown_observability()
+        except Exception:
+            logger.exception("worker_observability_shutdown_failed")
         try:
             await dispose_engine()
         except Exception:

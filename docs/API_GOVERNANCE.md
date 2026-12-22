@@ -199,7 +199,8 @@ async def old_endpoint() -> OldSchema: ...
   confirma; erro de rede/timeout/não-`2xx` agenda retry com backoff
   `min(2^attempts, 300)` até `WEBHOOK_MAX_ATTEMPTS` (padrão 5) e depois move
   para dead-letter. Administradores listam em
-  `GET /api/v1/admin/outbox/dead-letters` e reprocessam via
+  `GET /api/v1/admin/outbox/dead-letters` (inclui `traceparent` para abrir o
+  trace no Tempo) e reprocessam via
   `POST /api/v1/admin/outbox/dead-letters/{id}/retry` (trava a linha com
   `FOR UPDATE`, zera tentativas e grava a auditoria `outbox.requeued` no mesmo
   commit; repetição concorrente retorna `409 OUTBOX_MESSAGE_NOT_FAILED`).

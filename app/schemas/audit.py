@@ -31,6 +31,7 @@ class OutboxMessageRead(BaseModel):
     attempts: int
     max_attempts: int
     last_error: str | None
+    traceparent: str | None
     available_at: datetime
     created_at: datetime
     processed_at: datetime | None

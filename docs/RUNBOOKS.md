@@ -219,7 +219,7 @@ terminaram em `retry` ou `failed` nos últimos 10 min.
 
 1. Liste via API admin (requer MFA se `ADMIN_MFA_REQUIRED=true`):
    `GET /api/v1/admin/outbox/dead-letters` e inspecione `topic`, `attempts`,
-   `last_error`.
+   `last_error` e `traceparent` (correlacione com o trace no Tempo).
 2. Verifique a causa comum: SMTP fora/credenciais, circuit breaker aberto,
    endereço rejeitado ou template inválido. Em produção `EMAIL_BACKEND=smtp`
    com `SMTP_HOST` obrigatório.
@@ -545,7 +545,8 @@ evento pode indicar roubo de token ou bug de cliente.
 **Significado**: mais de 10 logs `outbox_delivery_failed` em 10 minutos
 (por tópico); entregas de e-mail/webhook estão falhando repetidamente.
 
-1. Inspecione os logs do worker e agrupe por `topic`/`error`:
+1. Inspecione os logs do worker e agrupe por `topic`/`error` (os logs carregam
+   `trace_id`/`span_id` para abrir a entrega no Tempo):
    `kubectl -n commerce logs deploy/commerce-worker --tail=300 | grep outbox_delivery_failed`.
 2. Verifique destinos (SMTP/Mailpit em local, endpoints de webhook), DNS,
    timeout, certificado TLS e circuit breaker; compare com

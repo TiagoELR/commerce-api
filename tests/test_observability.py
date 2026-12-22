@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 
 from fastapi import FastAPI
@@ -229,7 +230,9 @@ def test_configure_observability_instruments_once_when_enabled(monkeypatch) -> N
     monkeypatch.setattr(observability, "_sentry_initialized", True)
     monkeypatch.setattr(observability, "get_settings", lambda: settings)
     monkeypatch.setattr(
-        observability, "_init_tracing", lambda _settings: calls.setdefault("trace", True)
+        observability,
+        "_init_tracing",
+        lambda _settings, *, service_name=None: calls.setdefault("trace", True),
     )
     monkeypatch.setattr(observability.trace, "get_tracer_provider", lambda: provider)
     monkeypatch.setattr(
@@ -257,6 +260,112 @@ def test_configure_observability_instruments_once_when_enabled(monkeypatch) -> N
     assert calls["trace"] is True
     assert calls["fastapi"]["tracer_provider"] is provider
     assert calls["fastapi"]["excluded_urls"] == "health/live,health/ready,metrics"
+    assert len(calls["instrumentors"]) == 3
+    assert all(item["tracer_provider"] is provider for item in calls["instrumentors"])
+    assert observability._instrumented is True
+
+
+def test_init_tracing_uses_service_name_override(monkeypatch) -> None:
+    recorded: dict[str, Any] = {}
+
+    class FakeProvider:
+        def __init__(self, **kwargs: object) -> None:
+            recorded.update(kwargs)
+
+        def add_span_processor(self, processor: object) -> None:
+            recorded["processor"] = processor
+
+    monkeypatch.setattr(observability, "TracerProvider", FakeProvider)
+    monkeypatch.setattr(observability, "BatchSpanProcessor", lambda exporter: object())
+    monkeypatch.setattr(observability, "OTLPSpanExporter", lambda **kwargs: object())
+    monkeypatch.setattr(observability.trace, "set_tracer_provider", lambda provider: None)
+
+    observability._init_tracing(_settings(), service_name="commerce-api-worker")
+
+    assert recorded["resource"].attributes["service.name"] == "commerce-api-worker"
+
+
+def test_current_traceparent_returns_none_without_active_span(monkeypatch) -> None:
+    class FakeSpan:
+        def get_span_context(self) -> Any:
+            return SimpleNamespace(is_valid=False)
+
+    injected: list[dict[str, str]] = []
+    monkeypatch.setattr(observability.trace, "get_current_span", lambda: FakeSpan())
+    monkeypatch.setattr(observability, "inject", lambda carrier: injected.append(carrier))
+
+    assert observability.current_traceparent() is None
+    assert injected == []
+
+
+def test_current_traceparent_injects_active_context(monkeypatch) -> None:
+    traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+
+    class FakeSpan:
+        def get_span_context(self) -> Any:
+            return SimpleNamespace(is_valid=True)
+
+    def fake_inject(carrier: dict[str, str]) -> None:
+        carrier["traceparent"] = traceparent
+
+    monkeypatch.setattr(observability.trace, "get_current_span", lambda: FakeSpan())
+    monkeypatch.setattr(observability, "inject", fake_inject)
+
+    assert observability.current_traceparent() == traceparent
+
+
+def test_trace_context_from_traceparent_round_trips_valid_header() -> None:
+    assert observability.trace_context_from_traceparent(None) is None
+    assert observability.trace_context_from_traceparent("not-a-header") is None
+    context = observability.trace_context_from_traceparent(
+        "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+    )
+    assert context is not None
+    assert observability.trace.get_current_span(context).get_span_context().is_valid
+
+
+def test_worker_service_name_appends_suffix() -> None:
+    assert (
+        observability.worker_service_name(_settings(otel_service_name="checkout-api"))
+        == "checkout-api-worker"
+    )
+
+
+def test_configure_observability_without_app_skips_fastapi(monkeypatch) -> None:
+    calls: dict[str, Any] = {}
+    provider = object()
+    settings = _settings(otel_enabled=True)
+    monkeypatch.setattr(observability, "_instrumented", False)
+    monkeypatch.setattr(observability, "_sentry_initialized", True)
+    monkeypatch.setattr(observability, "get_settings", lambda: settings)
+    monkeypatch.setattr(
+        observability,
+        "_init_tracing",
+        lambda _settings, *, service_name=None: calls.update(service_name=service_name),
+    )
+    monkeypatch.setattr(observability.trace, "get_tracer_provider", lambda: provider)
+    monkeypatch.setattr(
+        observability.FastAPIInstrumentor,
+        "instrument_app",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            AssertionError("FastAPI should not be instrumented")
+        ),
+    )
+
+    class FakeFactory:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            pass
+
+        def instrument(self, **kwargs: object) -> None:
+            calls.setdefault("instrumentors", []).append(kwargs)
+
+    monkeypatch.setattr(observability, "SQLAlchemyInstrumentor", FakeFactory)
+    monkeypatch.setattr(observability, "RedisInstrumentor", FakeFactory)
+    monkeypatch.setattr(observability, "HTTPXClientInstrumentor", FakeFactory)
+
+    observability.configure_observability(service_name="commerce-api-worker")
+
+    assert calls["service_name"] == "commerce-api-worker"
     assert len(calls["instrumentors"]) == 3
     assert all(item["tracer_provider"] is provider for item in calls["instrumentors"])
     assert observability._instrumented is True

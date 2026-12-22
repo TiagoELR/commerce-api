@@ -121,6 +121,7 @@ async def test_admin_outbox_dead_letter_listing_and_retry(
         attempts=5,
         max_attempts=5,
         last_error="SMTP down",
+        traceparent="00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
         available_at=datetime.now(UTC),
     )
     db.add(dead)
@@ -130,6 +131,10 @@ async def test_admin_outbox_dead_letter_listing_and_retry(
     assert listed.status_code == 200, listed.text
     assert listed.json()["total"] == 1
     assert listed.json()["items"][0]["id"] == str(dead.id)
+    assert (
+        listed.json()["items"][0]["traceparent"]
+        == "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+    )
 
     retried = await client.post(f"{API}/admin/outbox/dead-letters/{dead.id}/retry", headers=headers)
     assert retried.status_code == 200, retried.text

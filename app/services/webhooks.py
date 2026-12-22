@@ -21,6 +21,7 @@ import structlog
 
 from app.core.config import get_settings
 from app.core.errors import AppError, NotFoundError
+from app.core.observability import annotate_current_span
 from app.db.session import SessionFactory
 from app.db.uow import UnitOfWork
 from app.models.enums import WebhookEventType
@@ -396,6 +397,7 @@ async def deliver_webhook(message: OutboxMessage) -> str:
     event_id = str(payload.get("event_id", ""))
     if not endpoint_id or not event or not event_id:
         raise ValueError(f"outbox payload for {message.topic} is incomplete")
+    annotate_current_span(**{"webhook.event": event, "webhook.endpoint_id": endpoint_id})
 
     target = await _load_delivery_target(endpoint_id)
     if target is None:

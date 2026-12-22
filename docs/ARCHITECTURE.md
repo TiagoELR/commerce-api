@@ -10,7 +10,7 @@ Cliente → Ingress (ingress-nginx) → FastAPI (N pods)
                                       └── SMTP (Mailpit no cluster local)
 Worker → PostgreSQL (outbox) → SMTP / webhooks HTTPS assinados
 Observabilidade: Prometheus (scrape API/worker/KSM)
-                 OTel Collector ← OTLP API → Tempo
+                 OTel Collector ← OTLP API/worker → Tempo
                  Promtail → Loki
                  Grafana (Prometheus + Tempo + Loki)
                  Alertmanager → SMTP
@@ -128,14 +128,16 @@ O pagamento é confirmado por webhook:
   `(order_id, status)`)
 - `coupons`, `coupon_redemptions`
 - `idempotency_keys`
-- `outbox_messages` (fila transacional de efeitos assíncronos)
+- `outbox_messages` (fila transacional de efeitos assíncronos; inclui
+  `traceparent` W3C para continuidade de traces no worker)
 - `webhook_endpoints` (URL, eventos inscritos, segredo HMAC, ativo por usuário
   e índice GIN em `events`)
 - `audit_logs` (trilha administrativa: ator, ação, recurso, IP, detalhes)
 
 A migração `e5b8c3f1a7d2` cobre os índices de retenção/varredura usados pelo
 CronJob (`created_at`/`updated_at`/`expires_at`/`processed_at` e pares
-`status + data`) e a unicidade de `orders.payment_reference`. Retenção é feita
+`status + data`) e a unicidade de `orders.payment_reference`; a migração
+`a9c4e7f2b6d1` adiciona `outbox_messages.traceparent`. Retenção é feita
 em lotes (`CLEANUP_BATCH_SIZE`, commit por lote) para manter transações e locks
 curtos.
 
@@ -171,6 +173,9 @@ worker: claim (FOR UPDATE SKIP LOCKED) → entrega → sent
 - Múltiplos workers podem rodar: o claim usa `SKIP LOCKED` e cada linha é
   entregue por no máximo um worker por vez. A entrega é **at-least-once**;
   consumidores devem ser idempotentes.
+- Cada mensagem guarda o `traceparent` W3C do span que a enfileirou; o worker
+  continua o mesmo trace em `outbox.deliver` (e no POST do webhook), com logs
+  correlacionados por `trace_id`/`span_id`.
 - Com `EMAIL_DELIVERY=sync` (local/testes) o envio ocorre na requisição e o
   outbox não é usado.
 - Mensagens em `failed` podem ser listadas e reprocessadas via endpoints admin
@@ -204,8 +209,9 @@ worker: claim (FOR UPDATE SKIP LOCKED) → entrega → sent
 - `/health/live` (processo) e `/health/ready` (Postgres obrigatório; Redis
   reportado como degradado sem derrubar o pod).
 - Traces OpenTelemetry (FastAPI, SQLAlchemy, Redis, httpx) exportados via OTLP
-  para o OTel Collector e Tempo; e-mails do outbox e alertas operacionais
-  chegam ao SMTP (Mailpit no ambiente local).
+  para o OTel Collector e Tempo, inclusive entregas do outbox/webhooks no
+  worker (com `traceparent` propagado da requisição); e-mails do outbox e
+  alertas operacionais chegam ao SMTP (Mailpit no ambiente local).
 - Erros padronizados com `code` estável para dashboards e alertas.
 - No cluster local completo (`deploy/k8s/platform`), cada componente roda em
   workload separado nos namespaces `ingress-nginx`, `kube-system`,

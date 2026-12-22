@@ -25,6 +25,7 @@ from app.models.user import (
     User,
 )
 from app.repositories.outbox import FAILED, PENDING, PROCESSING, SENT, OutboxRepository
+from app.services import outbox as outbox_module
 from app.services.maintenance import run_cleanup
 from app.services.outbox import (
     TOPIC_RECOVERY,
@@ -48,6 +49,109 @@ def outbox_delivery(monkeypatch):
 async def _messages() -> list[OutboxMessage]:
     async with SessionFactory() as session:
         return list((await session.scalars(select(OutboxMessage))).all())
+
+
+class _FakeSpan:
+    def __init__(self, name: str, *, context: object, attributes: dict[str, object] | None) -> None:
+        self.name = name
+        self.context = context
+        self.attributes: dict[str, object] = dict(attributes or {})
+        self.status: object | None = None
+
+    def __enter__(self) -> _FakeSpan:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        return None
+
+    def set_attribute(self, key: str, value: object) -> None:
+        self.attributes[key] = value
+
+    def set_status(self, status: object) -> None:
+        self.status = status
+
+
+class _FakeTracer:
+    def __init__(self) -> None:
+        self.spans: list[_FakeSpan] = []
+
+    def start_as_current_span(
+        self,
+        name: str,
+        *,
+        context: object = None,
+        attributes: dict[str, object] | None = None,
+    ) -> _FakeSpan:
+        span = _FakeSpan(name, context=context, attributes=attributes)
+        self.spans.append(span)
+        return span
+
+
+async def test_outbox_enqueue_and_dispatch_propagate_traceparent(
+    outbox_delivery: None, monkeypatch
+) -> None:
+    traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+    reconstructed = object()
+    seen: list[str | None] = []
+    tracer = _FakeTracer()
+
+    def fake_context(value: str | None) -> object:
+        seen.append(value)
+        return reconstructed
+
+    async def capture(to: str, token: str) -> None:
+        return None
+
+    monkeypatch.setattr("app.repositories.outbox.current_traceparent", lambda: traceparent)
+    monkeypatch.setattr("app.services.outbox.trace_context_from_traceparent", fake_context)
+    monkeypatch.setattr(outbox_module.trace, "get_tracer", lambda _name: tracer)
+    monkeypatch.setattr("app.services.outbox.send_verification_email", capture)
+
+    async with SessionFactory() as session:
+        repo = OutboxRepository(session)
+        await repo.enqueue(
+            topic=TOPIC_VERIFICATION,
+            payload={"to": "trace@example.com", "token": "t0ken"},
+        )
+        await session.commit()
+
+    assert await dispatch_batch() == 1
+
+    [message] = await _messages()
+    assert message.traceparent == traceparent
+    assert seen == [traceparent]
+    assert [span.name for span in tracer.spans] == ["outbox.dispatch_batch", "outbox.deliver"]
+    batch, deliver = tracer.spans
+    assert batch.context is None
+    assert batch.attributes["outbox.claimed"] == 1
+    assert batch.attributes["outbox.sent"] == 1
+    assert batch.attributes["outbox.failed"] == 0
+    assert deliver.context is reconstructed
+    assert deliver.attributes["outbox.message_id"] == str(message.id)
+    assert deliver.attributes["outbox.topic"] == TOPIC_VERIFICATION
+    assert deliver.attributes["outbox.attempt"] == 1
+    assert deliver.attributes["outbox.result"] == "sent"
+    assert "outbox.duration_ms" in deliver.attributes
+
+
+async def test_outbox_failed_delivery_marks_span_error(outbox_delivery: None, monkeypatch) -> None:
+    tracer = _FakeTracer()
+    monkeypatch.setattr(outbox_module.trace, "get_tracer", lambda _name: tracer)
+
+    async with SessionFactory() as session:
+        repo = OutboxRepository(session)
+        await repo.enqueue(
+            topic=TOPIC_VERIFICATION,
+            payload={"to": "missing-token@example.com"},
+        )
+        await session.commit()
+
+    assert await dispatch_batch() == 1
+
+    deliver = tracer.spans[1]
+    assert deliver.attributes["outbox.result"] == "retry"
+    assert deliver.attributes["outbox.error_type"] == "ValueError"
+    assert deliver.status is not None
 
 
 async def test_registration_enqueues_and_worker_delivers(

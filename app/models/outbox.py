@@ -27,6 +27,9 @@ class OutboxMessage(UUIDPrimaryKeyMixin, Base):
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
     last_error: Mapped[str | None] = mapped_column(Text)
+    # W3C trace parent captured when the domain request enqueued the message,
+    # so the worker can continue the same trace in Tempo.
+    traceparent: Mapped[str | None] = mapped_column(String(55))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

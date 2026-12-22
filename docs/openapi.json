@@ -1797,6 +1797,17 @@
           "topic": {
             "title": "Topic",
             "type": "string"
+          },
+          "traceparent": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Traceparent"
           }
         },
         "required": [
@@ -1806,6 +1817,7 @@
           "attempts",
           "max_attempts",
           "last_error",
+          "traceparent",
           "available_at",
           "created_at",
           "processed_at"

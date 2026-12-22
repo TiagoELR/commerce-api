@@ -127,7 +127,7 @@ make test        # ou: uv run pytest -q
 make cov         # cobertura com gate de 90%
 ```
 
-Cobertura atual (314 testes, ~94,5% de cobertura de branches): fluxo de
+Cobertura atual (324 testes, ~94,6% de cobertura de branches): fluxo de
 cadastro/verificação/reenvio/login, rotação e reuso de refresh, rotação de
 chaves JWT (`kid` obrigatório, rejeição sem `kid`), revogação de access tokens
 por `session_version`, logout com denylist, reset de senha (tokens pendentes
@@ -149,8 +149,10 @@ health sem afrouxar rotas de API, headers automáticos de depreciação
 (`Deprecation`/`Sunset`/`Link`) com contrato OpenAPI/CORS, entrega de e-mail
 (console, SMTP com starttls/login e links), circuit breaker/timeout SMTP,
 bootstrap de observabilidade (OTLP, Sentry, tracing e shutdown), feature flags,
-snapshot OpenAPI, CLI administrativa, worker do outbox, dead-letter retry e
-payloads inválidos no outbox, reembolsos totais/parciais com auditoria/eventos/
+snapshot OpenAPI, CLI administrativa, worker do outbox, observabilidade do
+worker com spans `outbox.dispatch_batch`/`outbox.deliver`, propagação de
+`traceparent` da requisição para a entrega e shutdown com flush, dead-letter
+retry e payloads inválidos no outbox, reembolsos totais/parciais com auditoria/eventos/
 métricas e reconciliação por webhook, e adapter Hyperswitch open source
 (contrato HTTP, assinatura `X-Webhook-Signature-512`, normalização de eventos,
 opções do registry e fluxo e2e checkout → webhook → reembolso), webhooks com DNS pin/Host/SNI e

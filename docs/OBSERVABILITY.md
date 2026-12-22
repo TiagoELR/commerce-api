@@ -6,7 +6,7 @@ A API expõe três sinais independentes:
 |---|---|---|
 | Logs | structlog JSON (`staging`/`production`) com `request_id`, `trace_id` e `span_id` | stdout |
 | Métricas | Prometheus (HTTP + negócio + pool de DB) | `/metrics` |
-| Traces | OpenTelemetry (FastAPI, SQLAlchemy, Redis, httpx) | OTLP/HTTP |
+| Traces | OpenTelemetry (FastAPI, SQLAlchemy, Redis, httpx; worker com spans de outbox/webhook e propagação de `traceparent`) | OTLP/HTTP |
 | Erros | Sentry (sem PII, sem corpos de request) | DSN externo |
 
 ## Configuração
@@ -40,6 +40,21 @@ SENTRY_TRACES_SAMPLE_RATE=0.0
   `payment.provider` no checkout, `refund.id`/`refund.amount` no reembolso, e
   `order.*`/`payment.event_type` nos webhooks.
   Assim é possível filtrar traces por usuário/pedido sem criar traces extras.
+- O worker chama `configure_observability()` sem app FastAPI: inicializa
+  OTel/Sentry com `service.name` `<OTEL_SERVICE_NAME>-worker` (padrão
+  `commerce-api-worker`) e instrumenta SQLAlchemy/Redis/httpx. Cada ciclo gera
+  `outbox.dispatch_batch` (`outbox.claimed`/`sent`/`failed`) e cada entrega
+  gera `outbox.deliver` (`outbox.message_id`, `outbox.topic`, `outbox.attempt`,
+  `outbox.result`, `outbox.error_type`, `outbox.duration_ms`) e
+  `webhook.event`/`webhook.endpoint_id`; falhas marcam o span com status de
+  erro. O `SIGTERM` faz flush dos spans/Sentry antes de encerrar.
+- **Propagação de traces**: no enqueue de e-mail/webhook, o `traceparent` W3C
+  do span ativo é gravado em `outbox_messages.traceparent` (migração
+  `a9c4e7f2b6d1`). O worker reconstrói esse contexto, então
+  `outbox.deliver` e o span HTTP do webhook continuam o mesmo trace da
+  requisição original; logs do worker também carregam `trace_id`/`span_id`. O
+  campo `traceparent` é exposto em `GET /api/v1/admin/outbox/dead-letters` para
+  correlacionar dead-letters com o Tempo.
 
 ## Métricas
 
@@ -165,9 +180,11 @@ Detalhes de fiação:
   `mailpit.mail.svc.cluster.local:1025` (`smtp_require_tls: false`), envia
   para `ops@commerce.local` com `group_wait: 10s` e suprime
   `CommerceApiPodNotReady` enquanto `CommerceApiDown` estiver ativo.
-- **Traces**: a API exporta OTLP/HTTP para
+- **Traces**: a API e o worker exportam OTLP/HTTP para
   `http://otel-collector.observability.svc.cluster.local:4318` com amostragem
   `1.0` no overlay local; o collector faz batch e envia OTLP/gRPC ao Tempo.
+  Spans do worker usam `service.name` `commerce-api-worker` e continuam o trace
+  da requisição que enfileirou a mensagem via `traceparent`.
 - **Logs**: o Promtail usa `HOSTNAME` vindo de `spec.nodeName` (o Promtail 3
   filtra pods do nó por essa variável), monta `/var/log/pods` e
   `/var/lib/docker/containers` e aplica `docker: {}` + `json` para extrair
@@ -269,8 +286,9 @@ exceções de background são enviados sem corpo de request nem dados de usuári
 
 ```bash
 curl -fsS localhost:8000/metrics | grep commerce_
-# logs devem conter trace_id quando o tracing está ativo
+# logs da API e do worker devem conter trace_id quando o tracing está ativo
 kubectl -n commerce logs deploy/commerce-api | grep trace_id | head
+kubectl -n commerce logs deploy/commerce-worker | grep trace_id | head
 ```
 
 Com `make cluster-up` + `make cluster-forward`, a validação ponta a ponta é:
@@ -319,5 +337,7 @@ curl -fsS localhost:9090/api/v1/rules | jq -r '.data.groups[].rules[] | select(.
 Fluxo de correlação validado no cluster local: requisição autenticada/pública
 gera span `POST/GET` no Tempo com spans de SQLAlchemy/Redis; o log JSON
 correspondente no Loki contém o mesmo `trace_id`, e o link do Grafana abre o
-trace no Tempo. O worker registra `commerce_outbox_messages_total{result="sent"}`
-e o e-mail chega ao Mailpit; o Alertmanager também entrega e-mails ao Mailpit.
+trace no Tempo. O worker registra `commerce_outbox_messages_total{result="sent"}`,
+continua o mesmo trace da requisição em `outbox.deliver` (exportado como
+`commerce-api-worker`) e o e-mail chega ao Mailpit; o Alertmanager também entrega
+e-mails ao Mailpit.

@@ -5,6 +5,8 @@ from __future__ import annotations
 import time
 
 import structlog
+from opentelemetry import trace
+from opentelemetry.trace import Status, StatusCode
 
 from app.core.config import get_settings
 from app.core.metrics import (
@@ -13,6 +15,7 @@ from app.core.metrics import (
     WEBHOOK_DELIVERIES,
     WEBHOOK_DELIVERY_DURATION,
 )
+from app.core.observability import trace_context_from_traceparent
 from app.db.session import SessionFactory
 from app.db.uow import UnitOfWork
 from app.models.outbox import OutboxMessage
@@ -87,46 +90,73 @@ async def _refresh_backlog(repo: OutboxRepository) -> None:
 async def dispatch_batch() -> int:
     """Claim and deliver one batch. Returns the number of claimed messages."""
     settings = get_settings()
+    tracer = trace.get_tracer(__name__)
     async with SessionFactory() as session:
         repo = OutboxRepository(session)
-        await repo.requeue_stale(
-            visibility_timeout_seconds=settings.outbox_visibility_timeout_seconds
-        )
-        messages = await repo.claim_batch(
-            limit=settings.outbox_batch_size,
-            visibility_timeout_seconds=settings.outbox_visibility_timeout_seconds,
-        )
-        for message in messages:
-            started = time.perf_counter()
-            try:
-                outcome = await _deliver(message)
-            except Exception as exc:
-                duration = time.perf_counter() - started
-                delay = _retry_delay_seconds(message.attempts)
-                await repo.mark_failed(message, str(exc), retry_delay_seconds=delay)
-                result = "failed" if message.status == FAILED else "retry"
-                OUTBOX_MESSAGES.labels(topic=message.topic, result=result).inc()
-                _observe_webhook_delivery(message, result, duration)
-                logger.warning(
-                    "outbox_delivery_failed",
-                    message_id=str(message.id),
-                    topic=message.topic,
-                    attempts=message.attempts,
-                    result=result,
-                    retry_in=delay,
-                    error=str(exc),
-                )
-            else:
-                duration = time.perf_counter() - started
-                await repo.mark_sent(message)
-                OUTBOX_MESSAGES.labels(topic=message.topic, result="sent").inc()
-                _observe_webhook_delivery(message, outcome or "sent", duration)
-                logger.info(
-                    "outbox_delivered",
-                    message_id=str(message.id),
-                    topic=message.topic,
-                    attempts=message.attempts,
-                    result=outcome or "sent",
-                )
-        await _refresh_backlog(repo)
+        with tracer.start_as_current_span("outbox.dispatch_batch") as batch_span:
+            await repo.requeue_stale(
+                visibility_timeout_seconds=settings.outbox_visibility_timeout_seconds
+            )
+            messages = await repo.claim_batch(
+                limit=settings.outbox_batch_size,
+                visibility_timeout_seconds=settings.outbox_visibility_timeout_seconds,
+            )
+            batch_span.set_attribute("outbox.claimed", len(messages))
+            sent = 0
+            failed = 0
+            for message in messages:
+                parent_context = trace_context_from_traceparent(message.traceparent)
+                attributes: dict[str, str | int] = {
+                    "outbox.message_id": str(message.id),
+                    "outbox.topic": message.topic,
+                    "outbox.attempt": message.attempts,
+                }
+                if message.topic == TOPIC_WEBHOOK:
+                    attributes["webhook.event"] = _webhook_event(message)
+                started = time.perf_counter()
+                with tracer.start_as_current_span(
+                    "outbox.deliver",
+                    context=parent_context,
+                    attributes=attributes,
+                ) as span:
+                    try:
+                        outcome = await _deliver(message)
+                    except Exception as exc:
+                        duration = time.perf_counter() - started
+                        delay = _retry_delay_seconds(message.attempts)
+                        await repo.mark_failed(message, str(exc), retry_delay_seconds=delay)
+                        result = "failed" if message.status == FAILED else "retry"
+                        failed += 1
+                        span.set_attribute("outbox.result", result)
+                        span.set_attribute("outbox.error_type", type(exc).__name__)
+                        span.set_status(Status(StatusCode.ERROR))
+                        OUTBOX_MESSAGES.labels(topic=message.topic, result=result).inc()
+                        _observe_webhook_delivery(message, result, duration)
+                        logger.warning(
+                            "outbox_delivery_failed",
+                            message_id=str(message.id),
+                            topic=message.topic,
+                            attempts=message.attempts,
+                            result=result,
+                            retry_in=delay,
+                            error=str(exc),
+                        )
+                    else:
+                        duration = time.perf_counter() - started
+                        await repo.mark_sent(message)
+                        sent += 1
+                        span.set_attribute("outbox.result", outcome or "sent")
+                        OUTBOX_MESSAGES.labels(topic=message.topic, result="sent").inc()
+                        _observe_webhook_delivery(message, outcome or "sent", duration)
+                        logger.info(
+                            "outbox_delivered",
+                            message_id=str(message.id),
+                            topic=message.topic,
+                            attempts=message.attempts,
+                            result=outcome or "sent",
+                        )
+                    span.set_attribute("outbox.duration_ms", round(duration * 1000, 2))
+            batch_span.set_attribute("outbox.sent", sent)
+            batch_span.set_attribute("outbox.failed", failed)
+            await _refresh_backlog(repo)
     return len(messages)

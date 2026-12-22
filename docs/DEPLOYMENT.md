@@ -113,14 +113,16 @@ kubectl -n commerce rollout status deployment/commerce-worker --timeout=300s
 Estratégia: `maxUnavailable: 0`, `maxSurge: 1`, `preStop` de 5 s e grace period
 de 30 s para drenar conexões. O readiness só libera tráfego com Postgres OK.
 
-O `commerce-worker` consome o outbox de e-mail (`EMAIL_DELIVERY=outbox`), expõe
-métricas em `:9100/metrics` e roda com 2+ réplicas (HPA 2–10, PDB
-`minAvailable: 1`, rolling update `maxUnavailable: 0`, probes em `/metrics`,
+O `commerce-worker` consome o outbox de e-mail/webhooks
+(`EMAIL_DELIVERY=outbox`), expõe métricas em `:9100/metrics` e roda com 2+
+réplicas (HPA 2–10, PDB `minAvailable: 1`, rolling update `maxUnavailable: 0`, probes em `/metrics`,
 `topologySpreadConstraints` por hostname e `PriorityClass commerce-api-critical`);
 o claim usa `FOR UPDATE SKIP LOCKED`. Mensagens em `processing` com lease vencido voltam a
 `pending`; se já esgotaram `max_attempts`, viram `failed` (dead-letter) com
 `processed_at`/`last_error`, e o retry administrativo usa `FOR UPDATE` com
-auditoria no mesmo commit. O `CronJob commerce-cleanup` roda diariamente às
+auditoria no mesmo commit. O worker também exporta OTel/Sentry como
+`commerce-api-worker`, continua o trace da requisição via `traceparent` e faz
+flush dos spans no `SIGTERM`. O `CronJob commerce-cleanup` roda diariamente às
 03:00 UTC (`python -m app.cli cleanup`) para aplicar a retenção em lotes
 (`CLEANUP_BATCH_SIZE`, padrão 1000, commit por lote): tokens expirados,
 idempotency keys (`CLEANUP_IDEMPOTENCY_DAYS`), outbox entregue/morto

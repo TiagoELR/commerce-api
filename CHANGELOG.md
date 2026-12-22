@@ -6,6 +6,23 @@ exigem `/api/v2`).
 
 ## [Unreleased]
 
+### Observabilidade do worker e propagação de traces
+
+- O worker inicializa OTel/Sentry no próprio processo com `service.name`
+  `<OTEL_SERVICE_NAME>-worker` (padrão `commerce-api-worker`) e instrumentação
+  de SQLAlchemy/Redis/httpx; o span `outbox.dispatch_batch`
+  (`outbox.claimed`/`sent`/`failed`) envolve cada ciclo e `outbox.deliver`
+  registra mensagem, tópico, tentativa, resultado, duração e tipo de erro (com
+  status de erro em falhas), além de `webhook.event`/`webhook.endpoint_id`.
+- Nova coluna `outbox_messages.traceparent` (migração `a9c4e7f2b6d1`) grava o
+  `traceparent` W3C do span ativo no enqueue; o worker reconstrói o contexto,
+  então a entrega de e-mail/webhook continua o mesmo trace da requisição
+  original (correlação também nos logs do worker via `trace_id`/`span_id`) e o
+  campo aparece na listagem administrativa de dead-letters.
+- O worker faz flush dos spans/Sentry no `SIGTERM` antes de descartar o engine,
+  isolando falhas do shutdown; testes cobrem `traceparent`, spans, atributos e
+  encerramento observável. OpenAPI e documentação atualizados.
+
 ### Hardening de última milha (observabilidade, testes e CI)
 
 - **Probes HTTP/TLS**: novo `blackbox-exporter` (`:9115`) no namespace

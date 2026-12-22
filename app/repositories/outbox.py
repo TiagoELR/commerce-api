@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 import structlog
 from sqlalchemy import func, select, update
 
+from app.core.observability import current_traceparent
 from app.models.outbox import OutboxMessage
 from app.repositories.base import BaseRepository, affected_rows
 
@@ -39,6 +40,7 @@ class OutboxRepository(BaseRepository[OutboxMessage]):
             payload=payload,
             status=PENDING,
             max_attempts=max_attempts,
+            traceparent=current_traceparent(),
         )
         self.add(message)
         return message
