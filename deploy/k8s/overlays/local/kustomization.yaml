@@ -4,6 +4,7 @@ namespace: commerce
 resources:
   - ../../base
   - infra.yaml
+  - networkpolicy.yaml
   - ../../backup/overlays/local
 images:
   - name: ghcr.io/tiagoelr/commerce-api

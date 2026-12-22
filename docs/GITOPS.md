@@ -21,6 +21,9 @@ Recursos gerados pelo kustomize que o Argo CD entrega:
   `deploy/k8s/overlays/production` (base + patches de produção, incluindo
   PgBouncer; `ALLOWED_HOSTS`/`CORS_ORIGINS`/`FRONTEND_URL` alinhados ao
   ingress do `patch-ingress.yaml` e `PAYMENT_PROVIDER=hyperswitch`);
+- a base inclui o `PriorityClass commerce-api-critical`, HPA/PDB do worker,
+  `ResourceQuota` + `LimitRange`, NetworkPolicies, ingress endurecido (HSTS e
+  rate limit) e o Namespace `commerce` com Pod Security Admission `restricted`;
 - Job de migração com hook `PreSync` (`deploy/k8s/base/migration-job.yaml`), ou
   seja, roda antes do rollout e é recriado a cada sync;
 - Job `pgbackrest-stanza-create` com hook `PostSync` quando o overlay de backup
@@ -33,8 +36,9 @@ Recursos gerados pelo kustomize que o Argo CD entrega:
 - `ignoreDifferences` em `/spec/replicas` dos Deployments: o HPA é o dono da
   escala e o Argo não deve reverter réplicas.
 - O `AppProject` limita a origem ao repositório da aplicação, o destino ao
-  namespace `commerce` no cluster local e permite apenas `Namespace` como
-  recurso cluster-scoped.
+  namespace `commerce` no cluster local e permite apenas `Namespace` e
+  `PriorityClass` como recursos cluster-scoped (sem blacklist de
+  `ResourceQuota`, que agora é entregue pela base).
 - `syncWindows`: janela de deploy diária às 06:00 UTC por 4 h e bloqueio aos
   domingos das 00:00 às 02:00 UTC (coincide com o backup full); sync manual é
   permitido na janela de deploy.
@@ -107,9 +111,10 @@ O job `manifests` do CI instala versões fixas de `kustomize` (v5.8.3) e
   renderizados de `local`, `staging` e `production` contra `Settings`
   (`make k8s-config-check` localmente).
 
-A promoção de imagens é feita por `.github/workflows/deploy.yml` (verificação
-cosign, pin da tag no overlay, commit em `main`, espera do Argo CD e revert
-automático em falha) — detalhes em [`DELIVERY.md`](DELIVERY.md) e
+A promoção de imagens é feita por `.github/workflows/deploy.yml` (resolução
+tag → digest, verificação cosign de assinatura e atestação SBOM, pin do digest
+no overlay, commit em `main`, espera do Argo CD e revert automático em falha) —
+detalhes em [`DELIVERY.md`](DELIVERY.md) e
 [`CHANGE_MANAGEMENT.md`](CHANGE_MANAGEMENT.md).
 
 Localmente, com os binários no `PATH`:

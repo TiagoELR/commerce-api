@@ -1,0 +1,16 @@
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: observability-quota
+  labels:
+    app.kubernetes.io/part-of: commerce-platform
+spec:
+  hard:
+    requests.cpu: "2"
+    requests.memory: 3Gi
+    limits.cpu: "5"
+    limits.memory: 4Gi
+    pods: "25"
+    services: "15"
+    persistentvolumeclaims: "5"
+    requests.storage: 100Gi

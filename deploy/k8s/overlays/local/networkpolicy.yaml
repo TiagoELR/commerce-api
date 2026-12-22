@@ -1,0 +1,53 @@
+# Local-only PostgreSQL and Redis only accept traffic from the application
+# pods in the same namespace and initiate no outbound connections.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: postgres
+  labels:
+    app.kubernetes.io/name: postgres
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: postgres
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: commerce-api
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: commerce-worker
+      ports:
+        - protocol: TCP
+          port: 5432
+  egress: []
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: redis
+  labels:
+    app.kubernetes.io/name: redis
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: redis
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: commerce-api
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: commerce-worker
+      ports:
+        - protocol: TCP
+          port: 6379
+  egress: []

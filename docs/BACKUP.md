@@ -51,11 +51,13 @@ provedor e não aplique este overlay.
   WAL para 4 gerações full.
 - O restore completo é exercitado pelo `scripts/restore-drill.sh`; a meta de
   **RTO** é de até 30 minutos para o banco de tamanho atual.
-- Um drill lógico automatizado (`scripts/ci_restore_drill.sh`, dump/restore em
-  banco limpo com comparação de contagens incluindo `audit_logs` e igualdade
-  do `alembic_version` entre origem e restauração) roda semanalmente no
-  workflow `.github/workflows/restore-drill.yml` (domingos 04:00 UTC); em
-  produção valide também o PITR do provedor/CNPG.
+- Um drill físico automatizado usando a mesma imagem (`commerce-postgres:16-local`),
+  configuração e fluxo pgBackRest (`stanza-create`, `check`, `backup --type=full`,
+  parada da origem e `restore` em volume/container novos) roda semanalmente no
+  workflow `.github/workflows/restore-drill.yml` (domingos 04:00 UTC) via
+  `scripts/ci_pgbackrest_drill.sh`. O drill executa as migrações, valida
+  `alembic_version` e as contagens de todas as tabelas de aplicação na instância
+  restaurada; em produção valide também o PITR do provedor/CNPG.
 
 ## Operação local (Kubernetes)
 

@@ -1,5 +1,10 @@
 # Commerce API
 
+[![CI](https://github.com/TiagoELR/commerce-api/actions/workflows/ci.yml/badge.svg)](https://github.com/TiagoELR/commerce-api/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![Python](https://img.shields.io/badge/python-3.12%2B-blue.svg)](pyproject.toml)
+[![Container](https://img.shields.io/badge/ghcr.io-commerce--api-blue.svg)](https://github.com/TiagoELR/commerce-api/pkgs/container/commerce-api)
+
 API REST de e-commerce em **FastAPI**, assíncrona, preparada para produção em
 Kubernetes. Autenticação completa (Argon2id, JWT access com rotação de chaves +
 refresh com rotação e detecção de reuso, MFA TOTP, captcha opcional), API keys
@@ -16,10 +21,10 @@ webhooks idempotentes.
 | Migrações | Alembic |
 | Cache/rate limit | Redis 7 |
 | Auth | Argon2id, JWT HS256/HS512 com `kid` obrigatório/`JWT_KEYS` e revogação por `session_version`, refresh tokens opacos com hash SHA-256, API keys B2B com escopos (`X-API-Key`), MFA TOTP (RFC 6238, anti-replay), captcha opcional (Turnstile/hCaptcha), lockout por conta |
-| Observabilidade | structlog (JSON + trace_id), Prometheus (HTTP/negócio/pool/SLO), OpenTelemetry (OTLP), Sentry opcional, Grafana/Loki/Tempo/Alertmanager |
-| Stack local completa | ingress-nginx, metrics-server, Prometheus, Alertmanager, Grafana, kube-state-metrics, OTel Collector, Tempo, Loki, Promtail, Mailpit |
+| Observabilidade | structlog (JSON + trace_id), Prometheus (HTTP/negócio/pool/SLO), blackbox exporter (HTTP/TLS), Loki ruler (LogQL), OpenTelemetry (OTLP), Sentry opcional, Grafana/Loki/Tempo/Alertmanager |
+| Stack local completa | ingress-nginx, metrics-server, Prometheus, blackbox-exporter, Alertmanager, Grafana, kube-state-metrics, OTel Collector, Tempo, Loki, Promtail, Mailpit |
 | Assincronia | Outbox transacional + worker com retry/backoff + DLQ administrativa + CronJob de retenção |
-| Testes | pytest + pytest-asyncio + httpx + fakeredis |
+| Testes | pytest + pytest-asyncio + httpx + fakeredis + Hypothesis (property tests) + E2E smoke em container (`scripts/e2e_smoke.py`) |
 | Carga | k6 (Apache-2.0) via binário local ou imagem oficial Docker |
 | Deploy | Docker multi-stage, Kubernetes (Kustomize staging/produção + cluster local), Argo CD, GitHub Actions com cosign/SBOM/SAST/DAST |
 
@@ -107,7 +112,8 @@ pip install -e ".[dev]"
 - `uv.lock` é a fonte de verdade: `make lock` regenera, `make audit` roda o
   `pip-audit`. O Docker instala a partir do lock com `--require-hashes`.
 - O CI roda `pip-audit`, Trivy (repositório + imagem), gera SBOM CycloneDX,
-  aplica gate de cobertura (70%) e assina a imagem com cosign em `main`/tags.
+  aplica gate de cobertura (90%), roda E2E em container e assina a imagem com
+  cosign em `main`/tags.
 - Dependabot atualiza `uv.lock`, imagens e GitHub Actions semanalmente.
 
 ## Testes
@@ -118,10 +124,10 @@ Os testes exigem PostgreSQL. O banco padrão é
 ```bash
 # com o compose no ar:
 make test        # ou: uv run pytest -q
-make cov         # cobertura com gate de 70%
+make cov         # cobertura com gate de 90%
 ```
 
-Cobertura atual (301 testes, ~97% de cobertura de branches): fluxo de
+Cobertura atual (314 testes, ~94,5% de cobertura de branches): fluxo de
 cadastro/verificação/reenvio/login, rotação e reuso de refresh, rotação de
 chaves JWT (`kid` obrigatório, rejeição sem `kid`), revogação de access tokens
 por `session_version`, logout com denylist, reset de senha (tokens pendentes
@@ -387,12 +393,12 @@ opcionais (`DB_STATEMENT_TIMEOUT_MS`, `DB_LOCK_TIMEOUT_MS`,
 O cluster local em **Docker Desktop Kubernetes** sobe a plataforma completa
 com todos os componentes em workloads separados: `ingress-nginx` (NodePort
 `30080`/`30443`, TLS self-signed para `api.localhost`), `metrics-server`,
-`prometheus`, `alertmanager`, `grafana`, `kube-state-metrics`,
-`otel-collector`, `tempo`, `loki`, `promtail` e `mailpit`, além da aplicação
-em `commerce` com 2 réplicas de API, worker, Postgres StatefulSet + PVC +
-pgBackRest, Redis, HPA `2–4`, PDB, NetworkPolicies e Ingress. Os manifests da
-plataforma ficam em `deploy/k8s/platform/` e o overlay da aplicação em
-`deploy/k8s/overlays/local/`.
+`prometheus`, `blackbox-exporter`, `alertmanager`, `grafana`,
+`kube-state-metrics`, `otel-collector`, `tempo`, `loki` (ruler), `promtail` e
+`mailpit`, além da aplicação em `commerce` com 2 réplicas de API, worker,
+Postgres StatefulSet + PVC + pgBackRest, Redis, HPA `2–4`, PDB, NetworkPolicies
+e Ingress. Os manifests da plataforma ficam em `deploy/k8s/platform/` e o
+overlay da aplicação em `deploy/k8s/overlays/local/`.
 
 ```bash
 make cluster-up        # bootstrap idempotente: build + plataforma + app + segredos/TLS
@@ -434,7 +440,7 @@ overlays renderizados iniciariam dentro dos guardrails. Para entrega contínua,
 - [Gestão de mudanças e releases](docs/CHANGE_MANAGEMENT.md)
 - [Backup e recuperação](docs/BACKUP.md)
 - [GitOps com Argo CD](docs/GITOPS.md)
-- [Segurança](docs/SECURITY.md)
+- [Segurança (design)](docs/SECURITY.md) e [política de divulgação](SECURITY.md)
 - [Observabilidade](docs/OBSERVABILITY.md) e [SLOs](docs/SLO.md)
 - [Runbooks de alertas](docs/RUNBOOKS.md)
 - [Resposta a incidentes](docs/INCIDENT_RESPONSE.md)
@@ -443,6 +449,13 @@ overlays renderizados iniciariam dentro dos guardrails. Para entrega contínua,
 - [Testes de carga](docs/LOAD_TESTING.md)
 - [Changelog](CHANGELOG.md)
 
+## Contribuindo
+
+Veja [`CONTRIBUTING.md`](CONTRIBUTING.md) para setup local, `make pre-commit`,
+`make ci`, padrões de código, migrações e o fluxo de PR. Participantes devem
+seguir o [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md); vulnerabilidades são
+reportadas de forma privada conforme a [`SECURITY.md`](SECURITY.md).
+
 ## Licença
 
-Proprietário — ajuste conforme o uso do projeto.
+Licenciado sob a [Apache License 2.0](LICENSE).

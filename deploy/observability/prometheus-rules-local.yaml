@@ -130,6 +130,64 @@ groups:
       description: Prometheus cannot scrape the outbox worker ({{ $labels.instance
         }}).
       runbook_url: https://github.com/TiagoELR/commerce-api/blob/main/docs/RUNBOOKS.md#commerceworkerdown
+- name: commerce-api.probes
+  rules:
+  - alert: BlackboxExporterDown
+    expr: up{job="blackbox"} == 0
+    for: 2m
+    labels:
+      severity: critical
+    annotations:
+      summary: Blackbox exporter is down
+      description: Prometheus cannot scrape the blackbox exporter; endpoint and TLS
+        probes are stale.
+      runbook_url: https://github.com/TiagoELR/commerce-api/blob/main/docs/RUNBOOKS.md#blackboxexporterdown
+  - alert: CommerceApiEndpointProbeFailed
+    expr: probe_success{job="blackbox"} == 0
+    for: 2m
+    labels:
+      severity: critical
+    annotations:
+      summary: Commerce API probe failed
+      description: Blackbox probe to {{ $labels.instance }} (module {{ $labels.module
+        }}) failed for 2m.
+      runbook_url: https://github.com/TiagoELR/commerce-api/blob/main/docs/RUNBOOKS.md#commerceapiendpointprobefailed
+  - alert: CommerceApiTlsCertificateExpiring
+    expr: '(probe_ssl_earliest_cert_expiry{job="blackbox", module=~"https_cert.*"}
+      - time())
+
+      / 86400 < 14
+
+      and
+
+      (probe_ssl_earliest_cert_expiry{job="blackbox", module=~"https_cert.*"} - time())
+
+      / 86400 >= 3
+
+      '
+    for: 1h
+    labels:
+      severity: warning
+    annotations:
+      summary: Commerce API TLS certificate expires within 14 days
+      description: Certificate for {{ $labels.instance }} expires in {{ $value | humanize
+        }} days.
+      runbook_url: https://github.com/TiagoELR/commerce-api/blob/main/docs/RUNBOOKS.md#commerceapitlscertificateexpiring
+  - alert: CommerceApiTlsCertificateCritical
+    expr: '(probe_ssl_earliest_cert_expiry{job="blackbox", module=~"https_cert.*"}
+      - time())
+
+      / 86400 < 3
+
+      '
+    for: 15m
+    labels:
+      severity: critical
+    annotations:
+      summary: Commerce API TLS certificate expires within 3 days
+      description: Certificate for {{ $labels.instance }} expires in {{ $value | humanize
+        }} days; renew immediately.
+      runbook_url: https://github.com/TiagoELR/commerce-api/blob/main/docs/RUNBOOKS.md#commerceapitlscertificatecritical
 - name: commerce-api.dependencies
   rules:
   - alert: CommerceApiDBPoolSaturated

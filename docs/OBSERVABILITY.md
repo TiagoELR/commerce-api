@@ -108,7 +108,12 @@ service:
 
 A NetworkPolicy do overlay de produção libera egress para o namespace
 `observability` na porta `4318`, além de `443` (Sentry/provedores) e `587`
-(SMTP). Restrinja os CIDRs quando conhecidos.
+(SMTP). No namespace `observability`, a NetworkPolicy default-deny libera
+apenas o necessário por componente (Prometheus → pods `8000`/`9100` e
+blackbox `9115`, blackbox → commerce `80`/`8000`, ingress `443` e HTTPS
+externo `443`, Grafana → Prometheus/Tempo/Loki, OTel Collector → Tempo,
+Alertmanager → Mailpit `1025`, Loki → Alertmanager `9093`, Promtail →
+Loki/API Kubernetes, além de DNS). Restrinja os CIDRs quando conhecidos.
 
 ## Stack completa no cluster local
 
@@ -118,13 +123,14 @@ separados no namespace `observability` (bootstrap em
 
 | Componente | Imagem | Papel |
 |---|---|---|
-| Prometheus | `prom/prometheus:v2.55.1` | scrape dos pods `commerce-api`/`commerce-worker`, `kube-state-metrics` e de si próprio; carrega regras nativas |
+| Prometheus | `prom/prometheus:v2.55.1` | scrape dos pods `commerce-api`/`commerce-worker`, `kube-state-metrics`, de si próprio e probes do blackbox; carrega regras nativas |
+| Blackbox exporter | `prom/blackbox-exporter:v0.25.0` | probes HTTP/HTTPS de disponibilidade e certificado TLS via file_sd (`blackbox-targets`) |
 | Alertmanager | `quay.io/prometheus/alertmanager:v0.28.1` | agrupa alertas e envia e-mail ao Mailpit |
 | Grafana | `grafana/grafana:11.5.2` | datasources Prometheus/Tempo/Loki e dashboard `Commerce API` |
 | kube-state-metrics | `registry.k8s.io/kube-state-metrics/kube-state-metrics:v2.15.0` | métricas de objetos Kubernetes (Jobs, pods, HPA etc.) |
 | OTel Collector | `otel/opentelemetry-collector-contrib:0.123.0` | recebe OTLP HTTP `4318`/gRPC `4317` da API e exporta traces para o Tempo |
 | Tempo | `grafana/tempo:2.7.2` | backend de traces OTLP com armazenamento local (retenção curta) |
-| Loki | `grafana/loki:3.4.2` | backend de logs em filesystem local |
+| Loki | `grafana/loki:3.4.2` | backend de logs em filesystem local e ruler para alertas LogQL |
 | Promtail | `grafana/promtail:3.4.2` | DaemonSet que coleta os logs dos pods e envia ao Loki |
 | Mailpit | `axllent/mailpit:v1.21.7` | SMTP local (`mail:1025`) e UI/API (`8025`) para e-mails do worker e do Alertmanager |
 
@@ -136,6 +142,25 @@ Detalhes de fiação:
   `commerce-worker`. As regras vêm do ConfigMap gerado por
   `deploy/observability/kustomization.yaml` a partir de
   `prometheus-rules-local.yaml` (derivado do `PrometheusRule`).
+- **Probes**: o `blackbox-exporter` expõe `:9115/probe` e lê módulos de
+  `blackbox-exporter-config` (`http_2xx`, `https_cert` e `https_cert_local`,
+  este último com `Host`/SNI `api.localhost` e `insecure_skip_verify` para o TLS
+  self-signed local). O job `blackbox` no Prometheus usa `file_sd` sobre
+  `blackbox-targets` (ConfigMap montado em `/etc/prometheus/blackbox-targets`):
+  o base sonda `commerce-api:80/health/ready` e o ingress HTTPS local; o overlay
+  `observability-production` substitui o alvo por
+  `https://api.your-domain.com/health/ready` com o módulo `https_cert` (valida
+  cadeia/hostname). O relabel mapeia `module` → `__param_module` e o alvo →
+  `__param_target`/`instance`, gerando `probe_success`,
+  `probe_http_status_code`, `probe_duration_seconds` e
+  `probe_ssl_earliest_cert_expiry`.
+- **Alertas de logs**: o Loki usa `ruler.storage.type: local` em
+  `/etc/loki/rules` (ConfigMap `loki-rules` montado em `fake/rules.yaml`, tenant
+  `fake` com `auth_enabled: false`), `rule_path`/WAL em `/loki`, ring em memória
+  e envia ao Alertmanager `:9093`. As regras LogQL (`commerce-api.logs`)
+  alertam para `worker_batch_failed`, `unhandled_exception`, erros de
+  provider/cancelamento/refund, `refresh_token_reuse_detected` e excesso de
+  `outbox_delivery_failed`.
 - **Alertas**: `alertmanager-config` aponta `smtp_smarthost` para
   `mailpit.mail.svc.cluster.local:1025` (`smtp_require_tls: false`), envia
   para `ops@commerce.local` com `group_wait: 10s` e suprime
@@ -153,17 +178,25 @@ Detalhes de fiação:
   do JSON (regex tolera espaço após `:`) e linka para o trace no Tempo.
 - **Rede**: as NetworkPolicies da API/worker permitem scrape pelo namespace
   `observability` nas portas `8000`/`9100` e egress SMTP para o namespace
-  `mail` na porta `1025`.
-- **Persistência**: a stack local usa `emptyDir` para Prometheus, Tempo, Loki
-  e Grafana (dados efêmeros entre restarts de pod); o overlay
-  `deploy/k8s/platform/overlays/observability-production` substitui por PVCs e
-  estende a retenção do Prometheus para 15 dias (os PVCs não fixam
-  `storageClassName`, use o default do cluster ou ajuste). Em produção externa,
-  use backends gerenciados. No Tempo local o compactor fica desabilitado (evita
-  disputa de flush/compaction no Docker Desktop; os blocos ficam retidos
-  enquanto o pod existir) e o Loki usa retenção de 72 h com
-  `compactor.retention_enabled: true` (sem isso o período configurado não é
-  aplicado).
+  `mail` na porta `1025`. Em `observability`, uma policy default-deny libera
+  somente as portas de cada componente (incluindo ingress do `ingress-nginx`
+  para o Grafana `3000`, Alertmanager → Mailpit `1025`, Prometheus →
+  blackbox `9115`, blackbox → commerce `80`/`8000`, ingress `443` e HTTPS
+  externo `443`, Loki → Alertmanager `9093` e egress DNS/API Kubernetes
+  `443`/`6443` para Prometheus, Promtail e KSM). Em `mail`,
+  o Mailpit aceita SMTP `1025` apenas de commerce/Alertmanager e não inicia
+  conexões de saída.
+- **Persistência**: o Grafana usa o PVC `grafana-data` (5 Gi, `ReadWriteOnce`)
+  já no platform base, preservando senha/usuários/dashboards entre restarts. No
+  cluster local, Prometheus, Tempo, Loki e Alertmanager usam `emptyDir`; o
+  overlay `deploy/k8s/platform/overlays/observability-production` substitui
+  esses quatro por PVCs (1–20 Gi) e estende a retenção do Prometheus para 15
+  dias (os PVCs não fixam `storageClassName`, use o default do cluster ou
+  ajuste). Em produção externa, use backends gerenciados. No Tempo local o
+  compactor fica desabilitado (evita disputa de flush/compaction no Docker
+  Desktop; os blocos ficam retidos enquanto o pod existir) e o Loki usa
+  retenção de 72 h com `compactor.retention_enabled: true` (sem isso o período
+  configurado não é aplicado).
 
 ## Alertas, SLOs e dashboard
 
@@ -179,6 +212,14 @@ Detalhes de fiação:
     `WebhookFailures`, `OutboxDeadLetters`, `OutboxBacklog`,
     `WebhookDeliveryFailures`, `WebhookDeliveryLatency`, `MigrationFailed`
     (`kube-state-metrics`) e `NoPaidOrders`;
+  - **Probes/TLS** (`commerce-api.probes`): `BlackboxExporterDown`,
+    `CommerceApiEndpointProbeFailed`, `CommerceApiTlsCertificateExpiring`
+    (< 14 dias) e `CommerceApiTlsCertificateCritical` (< 3 dias), baseados em
+    `up{job="blackbox"}`, `probe_success` e `probe_ssl_earliest_cert_expiry`;
+  - **Logs** (ruler do Loki, `commerce-api.logs`): `CommerceApiWorkerBatchFailed`,
+    `CommerceApiUnhandledException`, `CommerceApiPaymentProviderErrors`,
+    `CommerceApiRefundErrors`, `CommerceApiRefreshTokenReuse` e
+    `CommerceApiOutboxDeliveryFailedLogs`;
   - **Backup** (`commerce-api.backup`): `CommerceBackupJobFailed`,
     `CommerceBackupFullStale` e `CommerceBackupDiffStale` (KSM
     `kube_job_status_failed` e `kube_cronjob_status_last_successful_time`);
@@ -200,13 +241,15 @@ Detalhes de fiação:
   `observability/grafana-tls` criado por `scripts/local-cluster.sh`); em
   produção o overlay `observability-production` troca o host para
   `grafana.your-domain.com` (placeholder) e exige TLS/autenticação adequados
-  antes de expor o `admin`/`admin` local.
+  antes de expor o `admin`/`admin` local. O Ingress aplica HSTS (`preload`),
+  rate limit/burst/conexões e headers de segurança também na API.
 - `GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH` aponta para o dashboard
   provisionado `Commerce API`, então a home do Grafana já abre com os 17
-  painéis; o acesso direto é `/d/commerce-api/commerce-api`. No platform
-  local o armazenamento do Grafana é `emptyDir`, portanto reinícios do pod
-  (ex.: mudanças no Deployment) resetam a senha local para `admin`/`admin`
-  e alterações feitas na UI; use o overlay de produção/PVC para persistência.
+  painéis; o acesso direto é `/d/commerce-api/commerce-api`. O armazenamento
+  do Grafana é o PVC `grafana-data` (5 Gi) já no base, portanto usuários,
+  senha local e alterações de UI sobrevivem a restarts do pod; ainda assim,
+  troque a senha padrão `admin`/`admin` fora do ambiente local e use o overlay
+  de produção para retenção/armazenamento gerenciados.
 - O Alertmanager local envia tudo ao Mailpit; em produção use rotas por
   severidade (crítico para PagerDuty/Slack/e-mail com `repeat_interval` menor)
   conforme `deploy/k8s/examples/alertmanager-production.yaml`, com
@@ -236,6 +279,13 @@ Com `make cluster-up` + `make cluster-forward`, a validação ponta a ponta é:
 # Prometheus: todos os targets up e regras carregadas
 curl -fsS localhost:9090/api/v1/targets | jq -r '.data.activeTargets[] | [.labels.job, .health] | @tsv'
 curl -fsS localhost:9090/api/v1/rules | jq -r '.data.groups[] | [.name, (.rules | length)] | @tsv'
+
+# Blackbox: probes dos alvos e resultado do certificado
+curl -fsS 'localhost:9090/api/v1/query?query=probe_success' | jq -r '.data.result[] | [.metric.instance, .metric.module, .value[1]] | @tsv'
+curl -fsS 'localhost:9090/api/v1/query?query=probe_ssl_earliest_cert_expiry' | jq -r '.data.result[] | [.metric.instance, .value[1]] | @tsv'
+
+# Loki ruler: regras carregadas no tenant fake (resposta YAML)
+curl -fsS 'localhost:3100/loki/api/v1/rules' | head -n 20
 
 # Grafana: health, datasources e dashboard (port-forward direto)
 curl -fsS localhost:3000/api/health

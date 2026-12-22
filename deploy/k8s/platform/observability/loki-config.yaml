@@ -37,3 +37,17 @@ data:
       delete_request_store: filesystem
     limits_config:
       retention_period: 72h
+    ruler:
+      storage:
+        type: local
+        local:
+          directory: /etc/loki/rules
+      rule_path: /loki/rules-temp
+      wal:
+        dir: /loki/ruler-wal
+      alertmanager_url: http://alertmanager.observability.svc.cluster.local:9093
+      ring:
+        kvstore:
+          store: inmemory
+      enable_api: true
+      enable_alertmanager_v2: true

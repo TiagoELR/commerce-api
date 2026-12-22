@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Reportar vulnerabilidade de segurança
+    url: https://github.com/TiagoELR/commerce-api/security/advisories/new
+    about: Não abra uma issue pública para vulnerabilidades. Use o canal privado.
+  - name: Documentação
+    url: https://github.com/TiagoELR/commerce-api/tree/main/docs
+    about: Arquitetura, segurança, deploy, runbooks e governança da API.
+  - name: Dúvidas e discussões
+    url: https://github.com/TiagoELR/commerce-api/discussions
+    about: Perguntas de uso, ideias e dúvidas gerais.

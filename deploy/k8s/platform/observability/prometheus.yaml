@@ -71,6 +71,9 @@ spec:
               readOnly: true
             - name: data
               mountPath: /prometheus
+            - name: blackbox-targets
+              mountPath: /etc/prometheus/blackbox-targets
+              readOnly: true
       volumes:
         - name: config
           configMap:
@@ -80,6 +83,9 @@ spec:
             name: prometheus-rules
         - name: data
           emptyDir: {}
+        - name: blackbox-targets
+          configMap:
+            name: blackbox-targets
 ---
 apiVersion: v1
 kind: Service

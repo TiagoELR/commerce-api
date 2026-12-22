@@ -23,7 +23,9 @@ wait_rollout() {
 }
 
 create_commerce_secrets() {
-  "$KUBECTL" create namespace commerce --dry-run=client -o yaml | "$KUBECTL" apply -f - >/dev/null
+  if ! "$KUBECTL" get namespace commerce >/dev/null 2>&1; then
+    "$KUBECTL" create namespace commerce >/dev/null
+  fi
 
   if "$KUBECTL" -n commerce get secret commerce-api-secrets >/dev/null 2>&1; then
     log "secret commerce/commerce-api-secrets already exists; keeping it"
@@ -58,7 +60,9 @@ create_commerce_secrets() {
 }
 
 create_grafana_tls() {
-  "$KUBECTL" create namespace observability --dry-run=client -o yaml | "$KUBECTL" apply -f - >/dev/null
+  if ! "$KUBECTL" get namespace observability >/dev/null 2>&1; then
+    "$KUBECTL" create namespace observability >/dev/null
+  fi
 
   if "$KUBECTL" -n observability get secret grafana-tls >/dev/null 2>&1; then
     log "secret observability/grafana-tls already exists; keeping it"
@@ -107,6 +111,7 @@ up() {
     job/ingress-nginx-admission-patch --timeout=180s
   wait_rollout kube-system deployment/metrics-server 180s
   wait_rollout observability deployment/prometheus 240s
+  wait_rollout observability deployment/blackbox-exporter 120s
   wait_rollout observability deployment/alertmanager 180s
   wait_rollout observability deployment/grafana 180s
   wait_rollout observability deployment/kube-state-metrics 180s
@@ -145,9 +150,9 @@ status() {
   echo
   "$KUBECTL" -n kube-system get deployment metrics-server
   echo
-  "$KUBECTL" -n observability get pods,svc,ingress
+  "$KUBECTL" -n observability get pods,svc,ingress,pvc,netpol
   echo
-  "$KUBECTL" -n mail get pods,svc
+  "$KUBECTL" -n mail get pods,svc,netpol
   echo
   "$KUBECTL" -n commerce get pods,svc,ingress,hpa,pdb,netpol,pvc,jobs,cronjobs
   echo

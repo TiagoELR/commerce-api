@@ -67,7 +67,9 @@ async def test_console_backend_logs_verification_link(email_env, monkeypatch) ->
     assert captured[0]["event"] == "email_console_backend"
     assert captured[0]["to"] == "buyer@example.com"
     assert "body" not in captured[0]
-    assert captured[0]["body_length"] > 0
+    body_length = captured[0]["body_length"]
+    assert isinstance(body_length, int)
+    assert body_length > 0
     assert token not in str(captured[0])
     assert "https://shop.example.com" not in str(captured[0])
 

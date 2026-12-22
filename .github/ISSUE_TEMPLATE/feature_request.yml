@@ -1,0 +1,42 @@
+name: Feature request
+description: Sugira uma melhoria ou nova funcionalidade
+title: "feat: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Descreva o problema antes da solução. Mudanças de contrato em `/api/v1`
+        precisam ser aditivas; quebras exigem `/api/v2`.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problema / motivação
+      description: Qual dor ou limitação esta mudança resolve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposta
+      description: Como você imagina a solução (API, comportamento, operação)?
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternativas consideradas
+  - type: textarea
+    id: impact
+    attributes:
+      label: Impacto e riscos
+      description: Contrato, migração de banco, segurança, custo operacional, rollback.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Verificações
+      options:
+        - label: Procurei issues e ADRs existentes e não encontrei algo equivalente.
+          required: true
+        - label: A proposta é compatível com `/api/v1` ou explicita a necessidade de `/api/v2`.
+          required: true

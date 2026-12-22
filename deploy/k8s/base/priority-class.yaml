@@ -1,0 +1,12 @@
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: commerce-api-critical
+  labels:
+    app.kubernetes.io/part-of: commerce
+value: 1000000
+globalDefault: false
+description: >-
+  Critical commerce API, worker, migration and cleanup workloads. Higher
+  priority prevents preemption by lower-priority batch pods during capacity
+  pressure.

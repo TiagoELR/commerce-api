@@ -15,9 +15,8 @@ spec:
   clusterResourceWhitelist:
     - group: ""
       kind: Namespace
-  namespaceResourceBlacklist:
-    - group: ""
-      kind: ResourceQuota
+    - group: scheduling.k8s.io
+      kind: PriorityClass
   orphanedResources:
     warn: true
   syncWindows:

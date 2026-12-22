@@ -154,7 +154,7 @@ def test_deprecation_metadata_rejects_invalid_configuration(
     }
     values.update(overrides)
     with pytest.raises(ValueError, match=message):
-        deprecated_route(**values)  # type: ignore[arg-type]
+        deprecated_route(**values)
 
 
 async def test_cors_exposes_deprecation_headers(client: AsyncClient) -> None:

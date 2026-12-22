@@ -397,3 +397,161 @@ o domingo é coberto pelo full, logo o intervalo normal chega a ~48 h).
    pgbackrest-diff-manual`) e valide a conclusão.
 4. Se o horário do CronJob coincidir com janela de manutenção, reagende-a ou
    documente a exceção; o alerta espera 30 min após o limite de 50 h.
+
+## BlackboxExporterDown
+
+**Significado**: o Prometheus não consegue fazer scrape do `blackbox-exporter`
+por 2 minutos; probes de endpoint e de expiração de certificado ficam sem dado.
+
+1. Verifique o pod e logs:
+   `kubectl -n observability get pods,svc -l app.kubernetes.io/name=blackbox-exporter`
+   e `kubectl -n observability logs deploy/blackbox-exporter --tail=200`.
+2. Confirme `up{job="blackbox"}` no Prometheus e que o ConfigMap
+   `blackbox-exporter-config` monta um YAML válido.
+3. Cheque a NetworkPolicy `blackbox-exporter` (ingress do namespace
+   `observability` na porta `9115`) e se o Service `blackbox-exporter:9115`
+   tem endpoints.
+4. Após corrigir, valide `curl -fsS localhost:9090/api/v1/targets` e force um
+   probe manual: `curl -fsS 'http://localhost:9115/probe?target=https%3A%2F%2Fapi.localhost%2Fhealth%2Fready&module=https_cert_local'`.
+
+## CommerceApiEndpointProbeFailed
+
+**Significado**: um alvo do `blackbox-exporter` (`probe_success == 0`, job
+`blackbox`) falhou por 2 minutos; pode ser a API interna ou o endpoint HTTPS
+público.
+
+1. Identifique o alvo e o módulo nos labels (`instance`, `module`, `service`)
+   no Prometheus/Grafana e consulte `probe_http_status_code` e
+   `probe_duration_seconds` da mesma série.
+2. Probe manual a partir do cluster:
+   `kubectl -n observability exec deploy/blackbox-exporter -- wget -qO- 'http://localhost:9115/probe?target=<url>&module=<module>'`.
+3. Se o alvo for interno (`commerce-api:80/health/ready`), verifique pods,
+   Service/Endpoints, probes e `/health/ready` (Postgres/Redis). Se for o
+   ingress HTTPS, verifique Ingress, Secret TLS, DNS e a NetworkPolicy do
+   blackbox para `ingress-nginx:443`.
+4. Compare com `CommerceApiDown`/`CommerceApiPodNotReady` e com o tráfego real
+   no ingress; se apenas o probe falhar, valide `Host`/SNI do módulo
+   (`https_cert_local` usa `api.localhost`; produção usa `https_cert`).
+
+## CommerceApiTlsCertificateExpiring
+
+**Significado**: o certificado do endpoint HTTPS público expira em menos de 14
+dias (aviso; mais de 3 dias).
+
+1. Confirme o alvo e o valor restante:
+   `probe_ssl_earliest_cert_expiry{job="blackbox"} - time()`.
+2. Verifique a emissão/renovação no cert-manager
+   (`kubectl get certificate,order,challenge -A`) ou no provedor de TLS.
+3. Inspecione o certificado servido:
+   `openssl s_client -connect api.your-domain.com:443 -servername api.your-domain.com </dev/null 2>/dev/null | openssl x509 -noout -dates -subject`.
+4. Se a renovação automática falhou, force reemissão, valide o novo Secret
+   `commerce-api-tls` e acompanhe `CommerceApiTlsCertificateCritical`.
+
+## CommerceApiTlsCertificateCritical
+
+**Significado**: o certificado do endpoint HTTPS público expira em menos de 3
+dias; risco iminente de indisponibilidade para clientes.
+
+1. Trate imediatamente como incidente crítico e acione o responsável por TLS.
+2. Se a renovação automática estiver quebrada, emita/instale um certificado de
+   emergência no Secret `commerce-api-tls` do namespace `commerce` (ou troque
+   o `certificateRef` no ingress) e confirme que o nginx recarregou.
+3. Valide com `openssl s_client` (data `notAfter` futura) e
+   `probe_ssl_earliest_cert_expiry`; confirme `probe_success == 1`.
+4. Registre a causa (ACME/HTTP-01 bloqueado, DNS errado, secret expirado) e
+   corrija o processo de renovação.
+
+## CommerceApiWorkerBatchFailed
+
+**Significado**: o Loki recebeu `worker_batch_failed` do `commerce-worker`
+(alerta avaliado pelo ruler do Loki) nos últimos 5 minutos; um lote do outbox
+não pôde ser processado.
+
+1. Leia os logs do worker com contexto:
+   `kubectl -n commerce logs deploy/commerce-worker --tail=300 | grep -C 3 worker_batch_failed`.
+2. Verifique disponibilidade de Postgres/Redis, locks/lease do outbox e erros
+   de entrega SMTP/webhook; compare com `CommerceApiOutboxBacklog`,
+   `CommerceApiOutboxDeadLetters` e `CommerceWorkerDown`.
+3. Se o lote falhou por dados envenenados, inspecione `outbox_messages` em
+   `processing`/`failed` e reprocesse dead-letters pela API admin após
+   corrigir a causa.
+4. Confirme recuperação com `commerce_outbox_messages_total{result="sent"}`
+   crescendo e ausência de novos eventos `worker_batch_failed`.
+
+## CommerceApiUnhandledException
+
+**Significado**: o Loki recebeu `unhandled_exception` da `commerce-api`; houve
+erro 500 não tratado em alguma rota.
+
+1. Correlacione `trace_id` do log com o Tempo/Grafana e identifique rota,
+   status e stack trace nos logs.
+2. Reproduza ou inspecione dependências (banco, Redis, provedor de pagamento,
+   SMTP) e verifique se houve deploy recente
+   (`kubectl -n commerce rollout history deploy/commerce-api`).
+3. Se o erro veio de uma mudança recente, faça rollback; se for dado/condição
+   de entrada, corrija a validação e adicione teste de regressão.
+4. Acompanhe `CommerceApiHigh5xxRate`/SLO e confirme que novos
+   `unhandled_exception` não aparecem.
+
+## CommerceApiPaymentProviderErrors
+
+**Significado**: logs de erro/timeout ao criar, cancelar ou interpretar
+pagamentos no provedor (`payment_provider_*`, `payment_cancel_*`,
+`late_payment_refund_unsupported`).
+
+1. Identifique o provider e o evento nos logs:
+   `kubectl -n commerce logs deploy/commerce-api --tail=300 | grep -E 'payment_(provider|cancel)|late_payment_refund_unsupported'`.
+2. Verifique conectividade/credenciais do provedor (`PAYMENT_PROVIDER`,
+   `PAYMENT_PROVIDER_OPTIONS`), timeout e status do provedor externo.
+3. Compare com `CommerceApiWebhookFailures`, `CommerceApiCheckoutFailureRate`
+   e `CommerceApiNoPaidOrders`; se houver pedidos presos, use a auditoria
+   admin para reconciliar status.
+4. Se o provedor estiver instável, considere pausar checkout/circuit breaker
+   operacional e comunique; após normalizar, valide novo checkout ponta a
+   ponta.
+
+## CommerceApiRefundErrors
+
+**Significado**: logs `payment_refund_timeout` ou `payment_refund_failed`; um
+reembolso pode ter ficado `pending`/`failed`.
+
+1. Localize o `reference`/pedido nos logs e confira
+   `GET /api/v1/admin/orders/{id}/refunds` e a tabela `refunds`.
+2. Verifique status do provedor e idempotência (`idempotency_key`); não dispare
+   um segundo reembolso manual sem confirmar que o primeiro não foi capturado.
+3. Reexecute a reconciliação/reembolso pela API admin com a mesma chave de
+   idempotência quando aplicável e valide o evento
+   `payment.refunded`/`order.refunded` no outbox.
+4. Registre o incidente e acompanhe novos logs de refund.
+
+## CommerceApiRefreshTokenReuse
+
+**Significado**: um refresh token já revogado foi reutilizado
+(`refresh_token_reuse_detected`); a família foi revogada automaticamente, mas o
+evento pode indicar roubo de token ou bug de cliente.
+
+1. Identifique `user_id` e `family_id` no log e verifique sessões/refresh
+   tokens ativos do usuário.
+2. Confirme que a família foi revogada e que outros tokens do usuário não
+   foram comprometidos; se necessário, revogue todas as sessões e solicite
+   troca de senha.
+3. Avalie origem/IP/user-agent e rate limit; bloqueie abusadores no
+   ingress/WAF se houver padrão coordenado.
+4. Não reative a família revogada; oriente o cliente a autenticar novamente e
+   monitore novos eventos.
+
+## CommerceApiOutboxDeliveryFailedLogs
+
+**Significado**: mais de 10 logs `outbox_delivery_failed` em 10 minutos
+(por tópico); entregas de e-mail/webhook estão falhando repetidamente.
+
+1. Inspecione os logs do worker e agrupe por `topic`/`error`:
+   `kubectl -n commerce logs deploy/commerce-worker --tail=300 | grep outbox_delivery_failed`.
+2. Verifique destinos (SMTP/Mailpit em local, endpoints de webhook), DNS,
+   timeout, certificado TLS e circuit breaker; compare com
+   `CommerceApiOutboxDeadLetters`, `CommerceApiOutboxBacklog` e
+   `CommerceApiWebhookDeliveryFailures`.
+3. Corrija a causa (credenciais SMTP, URL/segredo do endpoint, conectividade) e
+   reprocesse dead-letters pela API admin se necessário.
+4. Confirme `commerce_outbox_messages_total{result="sent"}` voltando a subir e
+   ausência de novos picos no Loki.

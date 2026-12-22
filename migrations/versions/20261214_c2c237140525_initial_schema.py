@@ -1,7 +1,7 @@
 """initial schema
 
 Revision ID: c2c237140525
-Revises: 
+Revises:
 Create Date: 2026-12-14 20:27:25.963840
 
 """

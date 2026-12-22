@@ -23,3 +23,5 @@ coverage.xml
 kubeconfig*
 *.kubeconfig
 *,cover
+.pgbackrest-drill.*
+zap/

@@ -35,20 +35,22 @@ jobs:
       SECRET_KEY: ci-secret-key-with-at-least-32-characters
       TEST_DATABASE_URL: postgresql+asyncpg://commerce:commerce@localhost:5432/commerce_test
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@v10.4.2
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.14.0"
           enable-cache: true
           cache-dependency-glob: uv.lock
       - name: Install
         run: uv sync --frozen --extra dev
+      - name: Pre-commit hooks
+        run: uv run pre-commit run --all-files
       - name: Lint
         run: uv run ruff check . && uv run ruff format --check .
       - name: Type check
-        run: uv run mypy app
+        run: uv run mypy app scripts tests
       - name: Create test database
         run: PGPASSWORD=commerce psql -h localhost -U commerce -d commerce -c "CREATE DATABASE commerce_test"
       - name: Validate migrations
@@ -72,7 +74,7 @@ jobs:
         run: uv run python scripts/validate_manifest_config.py
       - name: Upload coverage
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: coverage
           path: coverage.xml
@@ -82,6 +84,53 @@ jobs:
           uv export --frozen --no-dev --no-emit-project --format requirements-txt -o requirements.txt
           uv run pip-audit -r requirements.txt --strict --progress-spinner off
 
+  quality-313:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: commerce
+          POSTGRES_PASSWORD: commerce
+          POSTGRES_DB: commerce
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U commerce -d commerce"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+    env:
+      SECRET_KEY: ci-secret-key-with-at-least-32-characters
+      TEST_DATABASE_URL: postgresql+asyncpg://commerce:commerce@localhost:5432/commerce_test
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.14.0"
+          python-version: "3.13"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - name: Install (Python 3.13)
+        run: uv sync --frozen --extra dev --python 3.13
+      - name: Lint
+        run: uv run ruff check . && uv run ruff format --check .
+      - name: Type check
+        run: uv run mypy app scripts tests
+      - name: Create test database
+        run: PGPASSWORD=commerce psql -h localhost -U commerce -d commerce -c "CREATE DATABASE commerce_test"
+      - name: Validate migrations
+        env:
+          DATABASE_URL: postgresql+asyncpg://commerce:commerce@localhost:5432/commerce
+        run: |
+          uv run alembic upgrade head
+          uv run alembic check
+      - name: Tests + coverage
+        run: uv run pytest -q --cov=app --cov-report=term
+
   supply-chain:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -89,12 +138,12 @@ jobs:
       contents: read
       pull-requests: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - name: Dependency review
         if: github.event_name == 'pull_request' && github.event.repository.private == false
-        uses: actions/dependency-review-action@v5.0.1
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
         with:
           fail-on-severity: high
       - name: Note private repository dependency review
@@ -103,7 +152,7 @@ jobs:
           echo "Dependency Review API requires GitHub Advanced Security on private repositories;"
           echo "dependency vulnerabilities remain covered by pip-audit (quality) and Trivy (supply-chain)."
       - name: Scan repository (secrets, IaC, config)
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: fs
           scan-ref: .
@@ -117,10 +166,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@v10.4.2
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.14.0"
           enable-cache: true
@@ -140,7 +189,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -194,10 +243,10 @@ jobs:
       DOCS_ENABLED: "true"
       RATE_LIMIT_ENABLED: "false"
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@v10.4.2
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.14.0"
           enable-cache: true
@@ -222,21 +271,128 @@ jobs:
           mkdir -p zap
           docker run --rm --network host \
             -v "$PWD/zap:/zap/wrk:rw" \
+            -v "$PWD/.zap:/zap/config:ro" \
             ghcr.io/zaproxy/zaproxy:stable \
-            zap-baseline.py -t http://127.0.0.1:8000/ -r zap-report.html -I
+            zap-baseline.py -t http://127.0.0.1:8000/ \
+            -c /zap/config/rules.tsv -r zap-report.html -J zap-report.json
       - name: Upload ZAP report
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: zap-report
           path: zap/zap-report.html
           if-no-files-found: ignore
 
+  e2e:
+    needs: quality
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: commerce
+          POSTGRES_PASSWORD: commerce
+          POSTGRES_DB: commerce
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U commerce -d commerce"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+    env:
+      SECRET_KEY: e2e-secret-key-with-at-least-32-characters
+      PAYMENT_WEBHOOK_SECRET: e2e-webhook-secret
+      ENVIRONMENT: local
+      DATABASE_URL: postgresql+asyncpg://commerce:commerce@localhost:5432/commerce
+      REDIS_URL: redis://localhost:6379/0
+      ALLOWED_HOSTS: '["localhost","127.0.0.1"]'
+      CORS_ORIGINS: '["http://localhost:3000"]'
+      EMAIL_BACKEND: console
+      DOCS_ENABLED: "true"
+      RATE_LIMIT_ENABLED: "true"
+      PAYMENT_PROVIDER: fake
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.14.0"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - name: Install
+        run: uv sync --frozen
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - name: Build API image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          load: true
+          tags: commerce-api:e2e
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Start API container
+        run: |
+          docker run -d --name e2e-api --network host \
+            -e SECRET_KEY \
+            -e PAYMENT_WEBHOOK_SECRET \
+            -e ENVIRONMENT \
+            -e DATABASE_URL \
+            -e REDIS_URL \
+            -e ALLOWED_HOSTS \
+            -e CORS_ORIGINS \
+            -e EMAIL_BACKEND \
+            -e DOCS_ENABLED \
+            -e RATE_LIMIT_ENABLED \
+            -e PAYMENT_PROVIDER \
+            commerce-api:e2e \
+            sh -c "alembic upgrade head && exec uvicorn app.main:app --host 127.0.0.1 --port 8000 --proxy-headers"
+          for _ in $(seq 1 45); do
+            if curl -fsS http://127.0.0.1:8000/health/ready >/dev/null; then
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs e2e-api >&2
+          exit 1
+      - name: Seed E2E accounts
+        run: |
+          uv run python scripts/seed_load.py \
+            --users 1 \
+            --password "Load-Test-Password-123" \
+            --admin-email load-admin@load.example.com
+      - name: Run E2E smoke
+        run: uv run python scripts/e2e_smoke.py --base-url http://127.0.0.1:8000
+      - name: Collect API container logs
+        if: failure()
+        run: docker logs e2e-api > /tmp/e2e-api.log 2>&1 || true
+      - name: Upload API container logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: e2e-api-logs
+          path: /tmp/e2e-api.log
+          if-no-files-found: ignore
+      - name: Stop API container
+        if: always()
+        run: docker rm -f e2e-api || true
+
   manifests:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - name: Install kustomize and kubeconform
@@ -254,25 +410,29 @@ jobs:
       contents: read
       packages: write
       id-token: write
+      attestations: write
+    outputs:
+      image: ${{ steps.image.outputs.repo }}
+      digest: ${{ steps.push.outputs.digest }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Compute lowercase GHCR image name
         id: image
         run: echo "repo=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
       - name: Image metadata
         id: meta
-        uses: docker/metadata-action@v6
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6
         with:
           images: ${{ steps.image.outputs.repo }}
           tags: |
             type=ref,event=branch
             type=semver,pattern={{version}}
             type=sha,prefix=sha-
-      - name: Build image
-        uses: docker/build-push-action@v7
+      - name: Build image for local scan
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
           load: true
@@ -281,7 +441,7 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
       - name: Scan image
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: image
           image-ref: ${{ steps.image.outputs.repo }}:${{ steps.meta.outputs.version }}
@@ -289,40 +449,92 @@ jobs:
           ignore-unfixed: true
           exit-code: "1"
       - name: Generate SBOM
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: image
           image-ref: ${{ steps.image.outputs.repo }}:${{ steps.meta.outputs.version }}
           format: cyclonedx
           output: sbom.cdx.json
       - name: Upload SBOM
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: sbom
           path: sbom.cdx.json
       - name: Log in to GHCR
         if: github.event_name != 'pull_request'
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Push image
+      - name: Push image with provenance and SBOM attestations
+        id: push
         if: github.event_name != 'pull_request'
-        env:
-          TAGS: ${{ steps.meta.outputs.tags }}
-        run: |
-          while IFS= read -r tag; do
-            [ -n "$tag" ] && docker push "$tag"
-          done <<< "$TAGS"
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          provenance: true
+          sbom: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
       - name: Install cosign
         if: github.event_name != 'pull_request'
-        uses: sigstore/cosign-installer@v4.1.4
-      - name: Sign image
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Sign image digest
         if: github.event_name != 'pull_request'
         env:
-          TAGS: ${{ steps.meta.outputs.tags }}
+          IMAGE: ${{ steps.image.outputs.repo }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: cosign sign --yes "${IMAGE}@${DIGEST}"
+      - name: Attest SBOM for image digest
+        if: github.event_name != 'pull_request'
+        env:
+          IMAGE: ${{ steps.image.outputs.repo }}
+          DIGEST: ${{ steps.push.outputs.digest }}
         run: |
-          while IFS= read -r tag; do
-            [ -n "$tag" ] && cosign sign --yes "$tag"
-          done <<< "$TAGS"
+          cosign attest --yes \
+            --predicate sbom.cdx.json \
+            --type cyclonedx \
+            "${IMAGE}@${DIGEST}"
+
+  release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [quality, quality-313, supply-chain, sast, manifests, container, dast, e2e]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Download SBOM
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: sbom
+          path: release-assets
+      - name: Generate release notes
+        env:
+          IMAGE: ${{ needs.container.outputs.image }}
+          DIGEST: ${{ needs.container.outputs.digest }}
+        run: |
+          python3 scripts/release_notes.py \
+            --tag "${GITHUB_REF_NAME}" \
+            --image-ref "${IMAGE}@${DIGEST}" \
+            --output RELEASE_NOTES.md
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/sbom.cdx.json --clobber
+          else
+            gh release create "$TAG" release-assets/sbom.cdx.json \
+              --title "Commerce API ${TAG}" \
+              --notes-file RELEASE_NOTES.md \
+              --verify-tag
+          fi

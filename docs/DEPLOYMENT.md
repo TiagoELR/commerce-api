@@ -90,12 +90,14 @@ docker build -t ghcr.io/tiagoelr/commerce-api:0.1.0 .
 docker push ghcr.io/tiagoelr/commerce-api:0.1.0
 ```
 
-O CI (`.github/workflows/ci.yml`) roda lint, tipos, migrações, testes com gate de
-cobertura, `pip-audit`, Bandit/Semgrep, OpenAPI/breaking (`oasdiff`), OWASP ZAP
-baseline, manifestos (`make k8s-validate` + `scripts/validate_manifest_config.py`)
-e scan do repositório; constrói a imagem, roda Trivy, gera SBOM CycloneDX e
-assina com cosign em `main`/tags. A imagem só é publicada
-depois de passar pelos scans. A promoção para staging/produção é feita pelo
+O CI (`.github/workflows/ci.yml`) roda lint, tipos (`mypy app scripts tests`),
+migrações, testes com gate de cobertura de 90% em Python 3.12 e 3.13,
+`pip-audit`, Bandit/Semgrep, OpenAPI/breaking (`oasdiff`), OWASP ZAP baseline
+(warnings revisados em `.zap/rules.tsv`), E2E em container
+(`scripts/e2e_smoke.py`), manifestos (`make k8s-validate` +
+`scripts/validate_manifest_config.py`) e scan do repositório; constrói a
+imagem, roda Trivy, gera SBOM CycloneDX e assina com cosign em `main`/tags. A
+imagem só é publicada depois de passar pelos scans. A promoção para staging/produção é feita pelo
 workflow `.github/workflows/deploy.yml` (verifica cosign, fixa a tag no overlay,
 commita e aguarda o Argo CD; ver [`DELIVERY.md`](DELIVERY.md) e
 [`CHANGE_MANAGEMENT.md`](CHANGE_MANAGEMENT.md)).
@@ -112,8 +114,10 @@ Estratégia: `maxUnavailable: 0`, `maxSurge: 1`, `preStop` de 5 s e grace period
 de 30 s para drenar conexões. O readiness só libera tráfego com Postgres OK.
 
 O `commerce-worker` consome o outbox de e-mail (`EMAIL_DELIVERY=outbox`), expõe
-métricas em `:9100/metrics` e pode rodar com várias réplicas: o claim usa
-`FOR UPDATE SKIP LOCKED`. Mensagens em `processing` com lease vencido voltam a
+métricas em `:9100/metrics` e roda com 2+ réplicas (HPA 2–10, PDB
+`minAvailable: 1`, rolling update `maxUnavailable: 0`, probes em `/metrics`,
+`topologySpreadConstraints` por hostname e `PriorityClass commerce-api-critical`);
+o claim usa `FOR UPDATE SKIP LOCKED`. Mensagens em `processing` com lease vencido voltam a
 `pending`; se já esgotaram `max_attempts`, viram `failed` (dead-letter) com
 `processed_at`/`last_error`, e o retry administrativo usa `FOR UPDATE` com
 auditoria no mesmo commit. O `CronJob commerce-cleanup` roda diariamente às
@@ -205,7 +209,13 @@ em [`RUNBOOKS.md`](RUNBOOKS.md)):
 - `commerce-worker` sem scrape/fora do ar (`CommerceWorkerDown`);
 - Job de migração falhando (`kube_job_status_failed` via kube-state-metrics);
 - backup/check pgBackRest falhando (`CommerceBackupJobFailed`) ou full/diff
-  atrasados (`CommerceBackupFullStale`, `CommerceBackupDiffStale`).
+  atrasados (`CommerceBackupFullStale`, `CommerceBackupDiffStale`);
+- probes HTTP/HTTPS e certificado TLS (`BlackboxExporterDown`,
+  `CommerceApiEndpointProbeFailed`, `CommerceApiTlsCertificateExpiring`,
+  `CommerceApiTlsCertificateCritical`);
+- alertas LogQL do ruler do Loki (`worker_batch_failed`,
+  `unhandled_exception`, erros de provider/refund, reuso de refresh token e
+  falhas de entrega do outbox).
 
 Redis indisponível degrada throttle geral/webhooks (fail-open) e **bloqueia**
 auth/MFA/checkout com 503 `RATE_LIMIT_UNAVAILABLE` (fail-closed); monitore o
@@ -226,8 +236,24 @@ Incidentes em [`INCIDENT_RESPONSE.md`](INCIDENT_RESPONSE.md).
 - Rotacione credenciais de banco/Redis via secret manager; em produção prefira
   PgBouncer + PostgreSQL HA gerenciado (exemplo CloudNativePG).
 - Restrinja `/metrics` e `/docs` (docs já desabilitado em produção).
-- Mantenha NetworkPolicy ativa: apenas o ingress acessa o pod; saída somente
-  para DNS, Postgres e Redis.
+- Mantenha as NetworkPolicies ativas: a API/worker só recebem ingress do
+  ingress-nginx/observability e saem apenas para DNS, Postgres/Redis, OTel,
+  SMTP e HTTPS; `observability` tem default-deny com liberações por componente;
+  `mail` aceita apenas SMTP (`1025`) do commerce/Alertmanager e Postgres/Redis
+  locais aceitam apenas os pods da aplicação.
+- Pod Security Admission: `commerce` e `mail` aplicam `restricted`;
+  `observability` usa `enforce: privileged` com `audit/warn: restricted` porque
+  o DaemonSet `promtail` lê `/var/log/pods` via `hostPath` como root (os demais
+  workloads da stack passam em `restricted`). Mantenha os `securityContext`
+  non-root, seccomp `RuntimeDefault`, `allowPrivilegeEscalation: false`,
+  `drop: ["ALL"]` e rootfs read-only sempre que possível.
+- `ResourceQuota` + `LimitRange` em `commerce`, `observability` e `mail` limitam
+  CPU/memória/pods/PVCs e aplicam defaults/máximos por container;
+  `PriorityClass commerce-api-critical` prioriza API/worker/migração/cleanup/
+  PgBouncer. O worker é escalado pelo HPA (2–10) com PDB `minAvailable: 1`.
+- Ingress com HSTS (`preload`), rate limit/burst/conexões e headers de segurança
+  no nginx; TLS termina no ingress e não exponha interfaces administrativas
+  (Grafana exige credenciais fortes fora do ambiente local).
 - Rode `pip-audit` e Trivy no CI (já configurado) e atualize dependências
   semanalmente via Dependabot.
 - Teste restore de backup trimestralmente e o fluxo de rollback em staging.
@@ -277,9 +303,9 @@ O script `scripts/local-cluster.sh up` executa, de forma idempotente:
 |---|---|---|
 | `ingress-nginx` | `ingress-nginx-controller` (Service NodePort `30080`/`30443`) e Jobs de admissão | Ingress com TLS; bloqueia `/metrics` com HTTP 403 via `server-snippet` |
 | `kube-system` | `metrics-server` (`--kubelet-insecure-tls` para o kubelet do Docker Desktop) | Métricas de CPU/memória para `kubectl top` e HPA |
-| `observability` | `prometheus`, `alertmanager`, `grafana`, `kube-state-metrics`, `otel-collector`, `tempo`, `loki`, `promtail` | Métricas, alertas, dashboards, traces e logs |
-| `mail` | `mailpit` (SMTP `1025`, UI/API HTTP `8025`) | Captura SMTP local; recebe e-mails do worker e do Alertmanager |
-| `commerce` | `postgres` StatefulSet + PVC + pgBackRest, `redis`, 2 réplicas de `commerce-api`, `commerce-worker`, Job de migração, CronJobs de backup/cleanup, HPA `2–4`, PDB `minAvailable: 1`, NetworkPolicies e Ingress | Aplicação e dependências |
+| `observability` | `prometheus`, `blackbox-exporter`, `alertmanager`, `grafana` (PVC `grafana-data`), `kube-state-metrics`, `otel-collector`, `tempo`, `loki` (ruler), `promtail` | Métricas, probes HTTP/TLS, alertas, dashboards, traces e logs; NetworkPolicy default-deny e `ResourceQuota`/`LimitRange` |
+| `mail` | `mailpit` (SMTP `1025`, UI/API HTTP `8025`) | Captura SMTP local com PSA `restricted`, NetworkPolicy (só SMTP do commerce/Alertmanager) e quota/limits |
+| `commerce` | `postgres` StatefulSet + PVC + pgBackRest, `redis`, 2 réplicas de `commerce-api`, 2 réplicas de `commerce-worker` (HPA 2–10, PDB), Job de migração, CronJobs de backup/cleanup, HPA `2–4`, PDB `minAvailable: 1`, NetworkPolicies, ResourceQuota/LimitRange, `PriorityClass` e Ingress | Aplicação e dependências com PSA `restricted` |
 
 ### Endpoints após `make cluster-forward`
 
@@ -345,6 +371,15 @@ kubectl -n commerce exec deployment/commerce-api -- \
   filtra pods pelo nó usando essa variável), monta `/var/log/pods` e
   `/var/lib/docker/containers` e usa o stage `docker` porque o Docker Desktop
   grava logs em JSON Docker. Em nós containerd/CRI, troque `docker` por `cri`.
+- Hardening no cluster local: `commerce` e `mail` aplicam PSA `restricted`
+  (Postgres/Redis/Mailpit com non-root, seccomp `RuntimeDefault`, drop ALL e
+  `/tmp`/dados em `emptyDir` graváveis); `observability` usa
+  `enforce: privileged` + `audit/warn: restricted` apenas para permitir o
+  Promtail com `hostPath`/root, e os demais pods passam em `restricted`.
+  `ResourceQuota`/`LimitRange` limitam consumo por namespace, o Grafana persiste
+  em PVC `grafana-data` (5 Gi) e as NetworkPolicies isolam Postgres/Redis,
+  `mail` e o tráfego interno de `observability`. O script preserva os labels de
+  namespace ao criar segredos/TLS em execuções repetidas.
 - Se o worker não estiver rodando, e-mails ficam `pending` em
   `outbox_messages`; nada é perdido. Rode `python -m app.worker --once` para
   drenar um lote manualmente.
@@ -374,7 +409,7 @@ kubectl -n commerce exec deployment/commerce-api -- \
 | Recurso | Requests | Limits |
 |---|---|---|
 | API | 250m / 256Mi | 1 CPU / 512Mi |
-| Worker | 50m / 128Mi | 500m / 256Mi |
+| Worker | 50m / 128Mi | 500m / 256Mi (HPA 2–10) |
 | Postgres | 2 vCPU / 8 GB | conexões via pooler |
 | Redis | 1 GB | `allkeys-lru` |
 

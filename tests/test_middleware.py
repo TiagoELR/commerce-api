@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+from collections.abc import MutableMapping
+from typing import Any
 
 from httpx import AsyncClient
 
@@ -32,7 +34,7 @@ def _scope(
     }
 
 
-def _response(messages: list[dict]) -> tuple[int, dict[str, str], bytes]:
+def _response(messages: list[dict[str, Any]]) -> tuple[int, dict[str, str], bytes]:
     start = next(message for message in messages if message["type"] == "http.response.start")
     headers = {key.decode(): value.decode() for key, value in start["headers"]}
     body = b"".join(
@@ -44,12 +46,12 @@ def _response(messages: list[dict]) -> tuple[int, dict[str, str], bytes]:
 async def test_body_limit_rejects_declared_content_length() -> None:
     inner_called = False
 
-    async def inner(scope, receive, send) -> None:  # type: ignore[no-untyped-def]
+    async def inner(scope, receive, send) -> None:
         nonlocal inner_called
         inner_called = True
 
     middleware = BodySizeLimitMiddleware(inner, max_body_bytes=5)
-    messages: list[dict] = []
+    messages: list[dict[str, Any]] = []
 
     async def receive() -> dict:
         return {"type": "http.request", "body": b"", "more_body": False}
@@ -72,7 +74,7 @@ async def test_body_limit_rejects_streamed_chunked_body() -> None:
     chunks = [b"12345", b"67890"]
     index = 0
 
-    async def inner(scope, receive, send) -> None:  # type: ignore[no-untyped-def]
+    async def inner(scope, receive, send) -> None:
         while True:
             message = await receive()
             if not message.get("more_body"):
@@ -92,7 +94,7 @@ async def test_body_limit_rejects_streamed_chunked_body() -> None:
             }
         return {"type": "http.disconnect"}
 
-    messages: list[dict] = []
+    messages: list[dict[str, Any]] = []
 
     async def send(message: dict) -> None:
         messages.append(message)
@@ -117,6 +119,7 @@ async def test_request_body_limit_integration_and_headers(client: AsyncClient) -
     assert response.headers["content-type"].startswith("application/problem+json")
     assert response.headers["x-request-id"] == "oversize-1"
     assert response.headers["x-content-type-options"] == "nosniff"
+    assert response.headers["cross-origin-resource-policy"] == "same-origin"
     assert (
         response.headers["content-security-policy"] == "default-src 'none'; frame-ancestors 'none'"
     )
@@ -128,7 +131,7 @@ async def test_request_body_limit_integration_and_headers(client: AsyncClient) -
 async def test_health_probes_bypass_host_allowlist_but_api_does_not() -> None:
     calls: list[str] = []
 
-    async def inner(scope, receive, send) -> None:  # type: ignore[no-untyped-def]
+    async def inner(scope, receive, send) -> None:
         calls.append(scope["path"])
         await send({"type": "http.response.start", "status": 200, "headers": []})
         await send({"type": "http.response.body", "body": b"ok"})
@@ -137,15 +140,13 @@ async def test_health_probes_bypass_host_allowlist_but_api_does_not() -> None:
         return {"type": "http.request", "body": b"", "more_body": False}
 
     async def run(path: str, host: str) -> int:
-        messages: list[dict] = []
+        messages: list[dict[str, Any]] = []
 
-        async def send(message: dict) -> None:
-            messages.append(message)
+        async def send(message: MutableMapping[str, Any]) -> None:
+            messages.append(dict(message))
 
         middleware = HealthExemptTrustedHostMiddleware(inner, allowed_hosts=["api.example.com"])
-        await middleware(  # type: ignore[arg-type]
-            _scope(path=path, headers=[(b"host", host.encode())]), receive, send
-        )
+        await middleware(_scope(path=path, headers=[(b"host", host.encode())]), receive, send)
         return _response(messages)[0]
 
     # Kubelet probes use the pod IP as Host, not the public ALLOWED_HOSTS entry.

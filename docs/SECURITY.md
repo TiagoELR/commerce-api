@@ -132,9 +132,13 @@
   kubelet usem o IP do pod sem depender de `ALLOWED_HOSTS`. As rotas de API
   continuam rejeitando hosts não listados.
 - Headers: `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`,
-  `Content-Security-Policy`, `Cache-Control: no-store` e HSTS em produção.
-  Request ID, headers de segurança e limite de corpo são middlewares ASGI puros
-  (sem `BaseHTTPMiddleware`), preservando contextvars e streaming.
+  `Cross-Origin-Resource-Policy: same-origin`, `Content-Security-Policy`,
+  `Cache-Control: no-store` e HSTS em produção. O `Cache-Control: no-store` é
+  intencional (respostas de API/erro não podem ser cacheadas) e está
+  documentado como `IGNORE` revisado em `.zap/rules.tsv`; warnings novos do
+  ZAP baseline falham o CI. Request ID, headers de segurança e limite de corpo
+  são middlewares ASGI puros (sem `BaseHTTPMiddleware`), preservando
+  contextvars e streaming.
 - Corpo de requisição limitado a `MAX_REQUEST_BODY_BYTES` (padrão 1 MiB),
   validado por `Content-Length` e durante corpos chunked/streamed; excessos
   retornam `413 REQUEST_BODY_TOO_LARGE` em `application/problem+json`.
@@ -197,15 +201,43 @@
 ## Dependências e supply chain
 
 - `uv.lock` fixa todas as versões com hashes (instalação `--require-hashes`).
-- CI roda `pip-audit` (dependências), Trivy (repositório e imagem), Bandit
-  (1.8.3), Semgrep (1.100.0), OWASP ZAP baseline (DAST), gera SBOM CycloneDX,
-  valida OpenAPI/breaking changes (`oasdiff`) e assina a imagem com cosign
-  keyless em `main`/tags.
+- CI roda em matriz Python 3.12 e 3.13: `mypy app scripts tests`, testes com
+  gate de cobertura de 90% e testes de propriedade com Hypothesis; também roda
+  `pip-audit` (dependências), Trivy (repositório e imagem), Bandit (1.8.3),
+  Semgrep (1.190.0), OWASP ZAP baseline (DAST, com warnings revisados em
+  `.zap/rules.tsv`), gera SBOM CycloneDX, valida OpenAPI/breaking changes
+  (`oasdiff`), E2E em container (`scripts/e2e_smoke.py`) e assina a imagem com
+  cosign keyless em `main`/tags.
 - Dependabot atualiza `uv.lock`, imagens e GitHub Actions semanalmente.
-- Gate de cobertura de 70% no CI; `CODEOWNERS` protege workflows, deploy e
+- Gate de cobertura de 90% no CI; `CODEOWNERS` protege workflows, deploy e
   código de auth/config.
-- Deploy de produção promove apenas imagem com assinatura cosign verificada
-  (`.github/workflows/deploy.yml`).
+- Deploy de produção promove apenas imagem com assinatura cosign e atestação
+  SBOM verificadas, fixando o digest no overlay (`.github/workflows/deploy.yml`).
+
+## Kubernetes e cluster
+
+- Pod Security Admission: namespaces `commerce` e `mail` em `restricted`;
+  `observability` usa `enforce: privileged` com `audit/warn: restricted` porque
+  o DaemonSet `promtail` lê `/var/log/pods` via `hostPath` como root (os demais
+  workloads da stack passam em `restricted`, incluindo `blackbox-exporter`,
+  `loki` e o ruler). Workloads da aplicação e dependências locais usam
+  non-root/seccomp `RuntimeDefault`, capabilities drop ALL,
+  `allowPrivilegeEscalation: false` e rootfs read-only quando aplicável.
+- `ResourceQuota` + `LimitRange` em `commerce`, `observability` e `mail`
+  limitam CPU/memória/pods/PVCs e aplicam defaults/máximos por container;
+  `PriorityClass commerce-api-critical` prioriza API/worker/migração/cleanup/
+  PgBouncer e dependências locais.
+- NetworkPolicies: API/worker aceitam ingress apenas do `ingress-nginx`/
+  `observability` nas portas necessárias; `observability` tem default-deny com
+  liberações explícitas por componente; `mail` aceita SMTP `1025` somente de
+  commerce/Alertmanager; Postgres e Redis locais aceitam apenas pods da
+  aplicação.
+- Worker com 2+ réplicas, HPA 2–10, PDB `minAvailable: 1`, rolling update sem
+  indisponibilidade, probes em `/metrics` e spread por hostname; API com PDB,
+  HPA 3–20 (4–30 em produção) e `PriorityClass`.
+- Ingress da API e Grafana com TLS/HSTS (`preload`), rate limit/burst/conexões,
+  headers de segurança e bloqueio de `/metrics` na API.
+- Grafana persiste dados no PVC `grafana-data` (5 Gi) mesmo no platform base.
 
 ## Dados pessoais (LGPD)
 
@@ -242,13 +274,18 @@ Ingress, geração de links de e-mail e protocolo SMTP (starttls/login).
 - [ ] CORS e `ALLOWED_HOSTS` explícitos
 - [ ] Rate limit validado atrás do ingress (`FORWARDED_ALLOW_IPS` restrito)
 - [ ] `ADMIN_MFA_REQUIRED=true` e MFA configurado para todos os admins
+- [ ] Namespaces com PSA (`restricted`; exceção documentada do Promtail),
+      `ResourceQuota`/`LimitRange`, NetworkPolicies e HPA/PDB ativos
 - [ ] API keys B2B com escopos mínimos, TTL curto e rotação periódica
 - [ ] Captcha habilitado se houver exposição pública de cadastro/login
 - [ ] External Secrets/Kyverno/cosign ativos e imagens assinadas admitidas
 - [ ] E-mail transacional real (SMTP) testado e dead-letter monitorado
 - [ ] Webhooks de saída com HTTPS, URLs fora de faixas privadas e replay/dead-letter monitorados
-- [ ] Backup PITR + restore testado (`restore-drill` semanal ativo)
-- [ ] Alertas de SLO/5xx, latência, pool, webhooks, outbox e migração com runbooks
-- [ ] Scan de imagem, dependências, SAST e DAST sem críticos
+- [ ] Backup PITR + restore testado (drill físico pgBackRest semanal ativo)
+- [ ] Alertas de SLO/5xx, latência, pool, webhooks, outbox, migração, probes
+      HTTP/TLS e LogQL com runbooks
+- [ ] Scan de imagem, dependências, SAST e DAST sem críticos (warnings do ZAP
+      revisados em `.zap/rules.tsv`)
+- [ ] E2E em container (`scripts/e2e_smoke.py`) verde no CI
 - [ ] Teste de carga no checkout (lock de estoque) e no login (Argon2) em staging
   com réplicas e limites de produção (cenários em [LOAD_TESTING.md](LOAD_TESTING.md))

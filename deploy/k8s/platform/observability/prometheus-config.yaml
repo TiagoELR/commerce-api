@@ -79,3 +79,23 @@ data:
             target_label: node
           - target_label: job
             replacement: commerce-worker
+
+      # Blackbox probes: file_sd targets carry `module` and `service` labels.
+      # Prometheus queries the blackbox exporter with target/module params.
+      - job_name: blackbox
+        metrics_path: /probe
+        params:
+          module: [http_2xx]
+        file_sd_configs:
+          - files:
+              - /etc/prometheus/blackbox-targets/*.yml
+            refresh_interval: 1m
+        relabel_configs:
+          - source_labels: [__address__]
+            target_label: __param_target
+          - source_labels: [module]
+            target_label: __param_module
+          - source_labels: [__param_target]
+            target_label: instance
+          - target_label: __address__
+            replacement: blackbox-exporter.observability.svc.cluster.local:9115

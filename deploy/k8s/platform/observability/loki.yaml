@@ -70,6 +70,9 @@ spec:
               mountPath: /loki
             - name: tmp
               mountPath: /tmp
+            - name: rules
+              mountPath: /etc/loki/rules
+              readOnly: true
       volumes:
         - name: config
           configMap:
@@ -78,6 +81,14 @@ spec:
           emptyDir: {}
         - name: tmp
           emptyDir: {}
+        - name: rules
+          configMap:
+            name: loki-rules
+            items:
+              - key: rules.yaml
+                # Loki expects rules under a tenant directory; `fake` is the
+                # default tenant when auth_enabled is false.
+                path: fake/rules.yaml
 ---
 apiVersion: v1
 kind: Service

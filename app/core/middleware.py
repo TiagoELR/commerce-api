@@ -195,6 +195,7 @@ class SecurityHeadersMiddleware:
             "X-Content-Type-Options": "nosniff",
             "X-Frame-Options": "DENY",
             "Referrer-Policy": "no-referrer",
+            "Cross-Origin-Resource-Policy": "same-origin",
             "Cache-Control": "no-store",
             "Content-Security-Policy": self.DOCS_CSP if is_docs else self.STRICT_CSP,
         }

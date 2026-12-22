@@ -27,6 +27,7 @@ spec:
         prometheus.io/path: "/metrics"
     spec:
       serviceAccountName: commerce-api
+      priorityClassName: commerce-api-critical
       terminationGracePeriodSeconds: 30
       securityContext:
         runAsNonRoot: true

@@ -11,7 +11,7 @@ on:
           - staging
           - production
       image_tag:
-        description: Immutable image tag produced by the ci workflow (e.g. sha-abc1234)
+        description: Immutable image tag produced by the ci workflow (resolved to a digest before pinning)
         required: true
         type: string
 
@@ -36,21 +36,45 @@ jobs:
       ARGOCD_SERVER: ${{ secrets.ARGOCD_SERVER }}
       ARGOCD_AUTH_TOKEN: ${{ secrets.ARGOCD_AUTH_TOKEN }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
 
       - name: Install cosign
-        uses: sigstore/cosign-installer@v4.1.4
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
-      - name: Verify image signature
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+
+      - name: Resolve image digest
+        id: image
         env:
           IMAGE_TAG: ${{ inputs.image_tag }}
           REPO: ${{ github.repository }}
         run: |
           REPO_LOWER="${REPO,,}"
+          REF="ghcr.io/${REPO_LOWER}:${IMAGE_TAG}"
+          DIGEST="$(docker buildx imagetools inspect "$REF" --format '{{.Manifest.Digest}}')"
+          case "$DIGEST" in
+            sha256:*) ;;
+            *) echo "::error::Could not resolve digest for ${REF}"; exit 1 ;;
+          esac
+          echo "image=ghcr.io/${REPO_LOWER}" >> "$GITHUB_OUTPUT"
+          echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
+          echo "ref=ghcr.io/${REPO_LOWER}@${DIGEST}" >> "$GITHUB_OUTPUT"
+
+      - name: Verify image signature and SBOM attestation
+        env:
+          IMAGE_REF: ${{ steps.image.outputs.ref }}
+          REPO: ${{ github.repository }}
+        run: |
           cosign verify \
-            "ghcr.io/${REPO_LOWER}:${IMAGE_TAG}" \
+            "$IMAGE_REF" \
+            --certificate-identity-regexp "^https://github.com/${REPO}/.github/workflows/ci.yml@refs/(heads/main|tags/v.*)$" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com
+          cosign verify-attestation \
+            --type cyclonedx \
+            "$IMAGE_REF" \
             --certificate-identity-regexp "^https://github.com/${REPO}/.github/workflows/ci.yml@refs/(heads/main|tags/v.*)$" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com
 
@@ -58,33 +82,33 @@ jobs:
         run: |
           curl -fsSL "https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2Fv5.8.3/kustomize_v5.8.3_linux_amd64.tar.gz" | sudo tar -xz -C /usr/local/bin kustomize
 
-      - name: Pin overlay image tag
+      - name: Pin overlay image digest
         env:
           ENVIRONMENT: ${{ inputs.environment }}
-          IMAGE_TAG: ${{ inputs.image_tag }}
-          REPO: ${{ github.repository }}
+          IMAGE: ${{ steps.image.outputs.image }}
+          IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
         run: |
-          REPO_LOWER="${REPO,,}"
           cd "deploy/k8s/overlays/${ENVIRONMENT}"
           kustomize edit set image \
-            "ghcr.io/tiagoelr/commerce-api=ghcr.io/${REPO_LOWER}:${IMAGE_TAG}"
+            "ghcr.io/tiagoelr/commerce-api=${IMAGE}@${IMAGE_DIGEST}"
 
       - name: Commit and push promotion
         id: promote
         env:
           ENVIRONMENT: ${{ inputs.environment }}
           IMAGE_TAG: ${{ inputs.image_tag }}
+          IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           if git diff --quiet; then
-            echo "Overlay already pinned to ${IMAGE_TAG}"
+            echo "Overlay already pinned to ${IMAGE_DIGEST}"
             echo "changed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           git add "deploy/k8s/overlays/${ENVIRONMENT}/kustomization.yaml"
-          git commit -m "chore(deploy): promote ${IMAGE_TAG} to ${ENVIRONMENT} [skip ci]"
+          git commit -m "chore(deploy): promote ${IMAGE_TAG} (${IMAGE_DIGEST}) to ${ENVIRONMENT} [skip ci]"
           git push origin "HEAD:${DEFAULT_BRANCH}"
           echo "changed=true" >> "$GITHUB_OUTPUT"
 
@@ -111,8 +135,9 @@ jobs:
         env:
           ENVIRONMENT: ${{ inputs.environment }}
           IMAGE_TAG: ${{ inputs.image_tag }}
+          IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           git revert --no-edit HEAD
           git push origin "HEAD:${DEFAULT_BRANCH}"
-          echo "::error::Sync failed; revert commit pushed for ${ENVIRONMENT} (${IMAGE_TAG})."
+          echo "::error::Sync failed; revert commit pushed for ${ENVIRONMENT} (${IMAGE_TAG} / ${IMAGE_DIGEST})."

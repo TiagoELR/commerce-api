@@ -1,0 +1,10 @@
+# OWASP ZAP baseline scan warning policy.
+# Format: <rule_id>\t<level>\t<description>
+# WARN fails the CI job; only reviewed false positives/risk-accepted issues
+# should be downgraded to IGNORE.
+#
+# 10049 (Non-Storable Content, informational): every API/error response sets
+# Cache-Control: no-store on purpose so tokens, carts, orders and error bodies
+# are never cached by intermediaries. Public static assets are served by the
+# ingress/CDN, not by these JSON endpoints.
+10049	IGNORE	Non-Storable Content: API responses intentionally use Cache-Control no-store

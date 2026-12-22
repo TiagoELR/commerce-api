@@ -1,0 +1,98 @@
+# Loki ruler rules. Alerts are evaluated by the Loki ruler and delivered to
+# Alertmanager using the same runbook anchors as the Prometheus alerts.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: loki-rules
+  labels:
+    app.kubernetes.io/name: loki
+    app.kubernetes.io/component: logging
+data:
+  rules.yaml: |
+    groups:
+      - name: commerce-api.logs
+        interval: 1m
+        rules:
+          - alert: CommerceApiWorkerBatchFailed
+            expr: |
+              sum by (namespace, pod) (
+                count_over_time({namespace="commerce", app="commerce-worker"} |= "worker_batch_failed" [5m])
+              ) > 0
+            for: 1m
+            labels:
+              severity: critical
+            annotations:
+              summary: "Outbox worker batch failed"
+              description: "commerce-worker logged worker_batch_failed on {{ $labels.pod }}."
+              runbook_url: "https://github.com/TiagoELR/commerce-api/blob/main/docs/RUNBOOKS.md#commerceapiworkerbatchfailed"
+
+          - alert: CommerceApiUnhandledException
+            expr: |
+              sum by (namespace, pod) (
+                count_over_time({namespace="commerce", app="commerce-api"} |= "unhandled_exception" [5m])
+              ) > 0
+            for: 1m
+            labels:
+              severity: critical
+            annotations:
+              summary: "Unhandled exception in commerce-api"
+              description: "commerce-api logged unhandled_exception on {{ $labels.pod }}; check trace_id and stack trace."
+              runbook_url: "https://github.com/TiagoELR/commerce-api/blob/main/docs/RUNBOOKS.md#commerceapiunhandledexception"
+
+          - alert: CommerceApiPaymentProviderErrors
+            expr: |
+              sum by (namespace, pod) (
+                count_over_time(
+                  {namespace="commerce", app="commerce-api"}
+                  |~ "payment_provider_(timeout|create_failed|parse_failed)|payment_cancel_(timeout|failed)|late_payment_refund_unsupported"
+                  [5m]
+                )
+              ) > 0
+            for: 1m
+            labels:
+              severity: warning
+            annotations:
+              summary: "Payment provider errors logged"
+              description: "commerce-api logged payment provider/cancel failures on {{ $labels.pod }}."
+              runbook_url: "https://github.com/TiagoELR/commerce-api/blob/main/docs/RUNBOOKS.md#commerceapipaymentprovidererrors"
+
+          - alert: CommerceApiRefundErrors
+            expr: |
+              sum by (namespace, pod) (
+                count_over_time(
+                  {namespace="commerce", app="commerce-api"} |~ "payment_refund_(timeout|failed)" [5m]
+                )
+              ) > 0
+            for: 1m
+            labels:
+              severity: warning
+            annotations:
+              summary: "Provider refund errors logged"
+              description: "commerce-api logged refund timeout/failure on {{ $labels.pod }}; inspect pending refunds."
+              runbook_url: "https://github.com/TiagoELR/commerce-api/blob/main/docs/RUNBOOKS.md#commerceapirefunderrors"
+
+          - alert: CommerceApiRefreshTokenReuse
+            expr: |
+              sum by (namespace, pod) (
+                count_over_time({namespace="commerce", app="commerce-api"} |= "refresh_token_reuse_detected" [5m])
+              ) > 0
+            for: 0m
+            labels:
+              severity: warning
+            annotations:
+              summary: "Refresh token reuse detected"
+              description: "A revoked refresh token was replayed; the token family was revoked on {{ $labels.pod }}."
+              runbook_url: "https://github.com/TiagoELR/commerce-api/blob/main/docs/RUNBOOKS.md#commerceapirefreshtokenreuse"
+
+          - alert: CommerceApiOutboxDeliveryFailedLogs
+            expr: |
+              sum by (namespace, pod, topic) (
+                count_over_time({namespace="commerce", app="commerce-worker"} |= "outbox_delivery_failed" [10m])
+              ) > 10
+            for: 5m
+            labels:
+              severity: warning
+            annotations:
+              summary: "Outbox deliveries repeatedly failing"
+              description: "More than 10 outbox_delivery_failed logs in 10m for topic {{ $labels.topic }}. Check outbox_messages and dead-letter alerts."
+              runbook_url: "https://github.com/TiagoELR/commerce-api/blob/main/docs/RUNBOOKS.md#commerceapioutboxdeliveryfailedlogs"

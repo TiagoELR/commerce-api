@@ -339,6 +339,7 @@ async def test_production_app_hides_docs_and_enables_hsts(monkeypatch) -> None:
             "max-age=63072000; includeSubDomains; preload"
         )
         assert live.headers["x-content-type-options"] == "nosniff"
+        assert live.headers["cross-origin-resource-policy"] == "same-origin"
         assert live.headers["cache-control"] == "no-store"
 
         assert (await prod.get("/docs")).status_code == 404

@@ -3,3 +3,6 @@ kind: Kustomization
 namespace: mail
 resources:
   - mailpit.yaml
+  - networkpolicy.yaml
+  - resourcequota.yaml
+  - limitrange.yaml

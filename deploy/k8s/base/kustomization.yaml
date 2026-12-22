@@ -3,6 +3,7 @@ kind: Kustomization
 namespace: commerce
 resources:
   - namespace.yaml
+  - priority-class.yaml
   - configmap.yaml
   - serviceaccount.yaml
   - deployment.yaml
@@ -11,7 +12,11 @@ resources:
   - cleanup-cronjob.yaml
   - ingress.yaml
   - hpa.yaml
+  - worker-hpa.yaml
   - pdb.yaml
+  - worker-pdb.yaml
   - networkpolicy.yaml
   - worker-networkpolicy.yaml
   - migration-job.yaml
+  - resourcequota.yaml
+  - limitrange.yaml

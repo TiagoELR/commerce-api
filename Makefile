@@ -4,7 +4,7 @@ KUSTOMIZE ?= kustomize
 KUBECONFORM ?= kubeconform
 K8S_VERSION ?= 1.34.0
 
-.PHONY: help install run worker cleanup test cov lint fmt type migrate revision up down logs admin lock audit openapi openapi-check k8s-forward k8s-deploy k8s-status k8s-validate k8s-config-check cluster-up cluster-status cluster-forward backup-bootstrap backup-full backup-diff backup-check backup-info restore-drill load-seed load-login load-checkout-hot load-checkout-race load-webhooks load-smoke load-all
+.PHONY: help install run worker cleanup test cov lint fmt type pre-commit ci migrate revision up down logs admin lock audit openapi openapi-check observability-rules rules-check k8s-forward k8s-deploy k8s-status k8s-validate k8s-config-check cluster-up cluster-status cluster-forward backup-bootstrap backup-full backup-diff backup-check backup-info restore-drill load-seed load-login load-checkout-hot load-checkout-race load-webhooks load-smoke load-all
 
 help:
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "%-20s %s\n", $$1, $$2}'
@@ -42,6 +42,10 @@ openapi-check: ## Verify docs/openapi.json matches the application
 observability-rules: ## Render local Prometheus rules from the PrometheusRule CRD
 	$(UV) run python scripts/render_prometheus_rules.py
 
+rules-check: ## Verify rendered Prometheus rules are up to date
+	$(UV) run python scripts/render_prometheus_rules.py
+	git diff --exit-code deploy/observability/prometheus-rules-local.yaml
+
 lint: ## Lint and format check
 	$(UV) run ruff check . && $(UV) run ruff format --check .
 
@@ -49,7 +53,13 @@ fmt: ## Auto-fix lint and formatting
 	$(UV) run ruff check --fix . && $(UV) run ruff format .
 
 type: ## Static type check
-	$(UV) run mypy app
+	$(UV) run mypy app scripts tests
+
+pre-commit: ## Install git hooks and run pre-commit on all files
+	$(UV) run pre-commit install
+	$(UV) run pre-commit run --all-files
+
+ci: lint type cov openapi-check rules-check k8s-config-check ## Run CI quality checks locally (requires Postgres and kustomize)
 
 migrate: ## Apply migrations
 	alembic upgrade head

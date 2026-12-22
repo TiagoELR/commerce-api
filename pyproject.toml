@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=75"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,7 +7,18 @@ name = "commerce-api"
 version = "0.1.0"
 description = "Production-grade e-commerce REST API"
 readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 requires-python = ">=3.12"
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Framework :: FastAPI",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Internet :: WWW/HTTP :: HTTP Servers",
+]
 dependencies = [
     "fastapi>=0.115.0",
     "httpx>=0.28.0",
@@ -42,7 +53,16 @@ dev = [
     "ruff>=0.8.0",
     "mypy>=1.13.0",
     "pip-audit>=2.8.0",
+    "pre-commit>=4.0.0",
+    "hypothesis>=6.115.0",
 ]
+
+[project.urls]
+Homepage = "https://github.com/TiagoELR/commerce-api"
+Repository = "https://github.com/TiagoELR/commerce-api"
+Issues = "https://github.com/TiagoELR/commerce-api/issues"
+Changelog = "https://github.com/TiagoELR/commerce-api/blob/main/CHANGELOG.md"
+Security = "https://github.com/TiagoELR/commerce-api/security/policy"
 
 [tool.setuptools.packages.find]
 include = ["app*"]
@@ -67,7 +87,7 @@ omit = ["app/static/*"]
 [tool.coverage.report]
 show_missing = true
 skip_covered = true
-fail_under = 70
+fail_under = 90
 
 [tool.ruff]
 line-length = 100

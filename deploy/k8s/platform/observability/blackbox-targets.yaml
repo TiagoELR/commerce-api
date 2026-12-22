@@ -1,0 +1,25 @@
+# Probe targets for the Prometheus blackbox exporter. Each target sets the
+# `module` label which Prometheus maps to the blackbox `module` query
+# parameter. The production overlay replaces this ConfigMap with the public
+# API endpoint and the strict `https_cert` module.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: blackbox-targets
+  labels:
+    app.kubernetes.io/name: blackbox-exporter
+    app.kubernetes.io/component: metrics
+data:
+  targets.yml: |
+    - targets:
+        - http://commerce-api.commerce.svc.cluster.local/health/ready
+      labels:
+        module: http_2xx
+        service: commerce-api
+        environment: local
+    - targets:
+        - https://ingress-nginx-controller.ingress-nginx.svc.cluster.local/health/ready
+      labels:
+        module: https_cert_local
+        service: commerce-ingress
+        environment: local

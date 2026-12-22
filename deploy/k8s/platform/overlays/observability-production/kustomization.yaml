@@ -1,6 +1,7 @@
 # Production-oriented observability overlay: replaces emptyDir volumes with
-# PVCs and extends Prometheus retention. Set storageClassName to match your
-# cluster's StorageClass before applying.
+# PVCs and extends Prometheus retention. Grafana's data PVC lives in the base
+# observability kustomization. Set storageClassName to match your cluster's
+# StorageClass before applying.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 namespace: observability
@@ -43,16 +44,6 @@ patches:
             claimName: loki-data
   - target:
       kind: Deployment
-      name: grafana
-    patch: |-
-      - op: replace
-        path: /spec/template/spec/volumes/3
-        value:
-          name: data
-          persistentVolumeClaim:
-            claimName: grafana-data
-  - target:
-      kind: Deployment
       name: alertmanager
     patch: |-
       - op: replace
@@ -71,3 +62,19 @@ patches:
       - op: replace
         path: /spec/tls/0/hosts/0
         value: grafana.your-domain.com
+  - target:
+      kind: ConfigMap
+      name: blackbox-targets
+    patch: |-
+      apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: blackbox-targets
+      data:
+        targets.yml: |
+          - targets:
+              - https://api.your-domain.com/health/ready
+            labels:
+              module: https_cert
+              service: commerce-api-public
+              environment: production

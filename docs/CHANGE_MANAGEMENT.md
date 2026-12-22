@@ -13,16 +13,24 @@
      mais de um mantenedor); commits assinados recomendados;
    - Dependabot alerts/security updates habilitados.
 3. **CI** (`.github/workflows/ci.yml`) valida:
-   - lint (`ruff`), formatação, tipos (`mypy`), migrações (`alembic upgrade head`
-     + `alembic check`), testes com cobertura ≥ 70%;
-   - snapshot OpenAPI atualizado e diff de quebra (`oasdiff`) em PRs;
-   - regras Prometheus renderizadas atualizadas;
+   - `pre-commit` (higiene de arquivos, lint, formatação e tipos);
+   - lint (`ruff`), formatação, tipos (`mypy app scripts tests`), migrações
+     (`alembic upgrade head` + `alembic check`), testes com cobertura ≥ 90%
+     (matriz Python 3.12 e 3.13), snapshot OpenAPI atualizado e diff de quebra
+     (`oasdiff`) em PRs;
+   - regras Prometheus renderizadas atualizadas e validação dos manifests;
    - `pip-audit`, Trivy (fs/secret/misconfig), Bandit e Semgrep;
    - manifestos (`kustomize` + `kubeconform`), guardrails dos ConfigMaps
      renderizados (`scripts/validate_manifest_config.py`) e DAST (OWASP ZAP
-     baseline);
-   - build da imagem, scan Trivy, SBOM CycloneDX e assinatura cosign keyless em
-     `main`/tags.
+     baseline com regras de warnings revisadas em `.zap/rules.tsv`);
+   - E2E em container real (`scripts/e2e_smoke.py`): health/catálogo, cadastro
+     admin, carrinho/checkout idempotente, webhook assinado do provider fake,
+     reembolso total, rotação/reuso de refresh, `/metrics` e logout;
+   - build da imagem, scan Trivy, provenance/SBOM attestations do BuildKit,
+     SBOM CycloneDX, assinatura cosign keyless **por digest** e atestação do
+     SBOM; em tags `v*`, job `release` valida tag x `pyproject.toml` x
+     `CHANGELOG.md`, cria o GitHub Release e anexa o SBOM.
+   - todas as Actions fixadas por commit SHA e atualizadas pelo Dependabot.
 4. **Merge** em `main` (recomendado squash) gera imagem imutável com tag
    `sha-<short>` e atualiza `CHANGELOG.md` quando entregue.
 
@@ -85,7 +93,7 @@
 
 | Atividade | Frequência | Onde |
 |---|---|---|
-| Restore drill lógico automatizado | Semanal (domingo 04:00 UTC) | `.github/workflows/restore-drill.yml` |
+| Restore drill físico pgBackRest automatizado | Semanal (domingo 04:00 UTC) | `.github/workflows/restore-drill.yml` (`scripts/ci_pgbackrest_drill.sh`) |
 | Load smoke com thresholds SLO | Semanal (segunda 05:00 UTC) | `.github/workflows/load-smoke.yml` |
 | Backup/restore local completo | Sob demanda/trimestral | `make restore-drill` |
 | Revisão de SLO e alertas | Trimestral | [`SLO.md`](SLO.md) |

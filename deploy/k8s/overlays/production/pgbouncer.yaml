@@ -41,6 +41,7 @@ spec:
         app.kubernetes.io/component: database-pooler
     spec:
       automountServiceAccountToken: false
+      priorityClassName: commerce-api-critical
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001

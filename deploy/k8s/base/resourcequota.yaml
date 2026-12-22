@@ -1,0 +1,16 @@
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: commerce-quota
+  labels:
+    app.kubernetes.io/part-of: commerce
+spec:
+  hard:
+    requests.cpu: "12"
+    requests.memory: 16Gi
+    limits.cpu: "48"
+    limits.memory: 32Gi
+    pods: "60"
+    services: "20"
+    persistentvolumeclaims: "10"
+    requests.storage: 100Gi

@@ -15,50 +15,27 @@ permissions:
 jobs:
   restore-drill:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-    services:
-      postgres:
-        image: postgres:16-alpine
-        env:
-          POSTGRES_USER: commerce
-          POSTGRES_PASSWORD: commerce
-          POSTGRES_DB: commerce
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U commerce -d commerce"
-          --health-interval 5s
-          --health-timeout 3s
-          --health-retries 20
+    timeout-minutes: 25
     env:
       SECRET_KEY: restore-drill-secret-key-with-32-chars-minimum
-      DATABASE_URL: postgresql+asyncpg://commerce:commerce@localhost:5432/commerce
-      PGHOST: localhost
-      PGPORT: "5432"
-      PGUSER: commerce
-      PGPASSWORD: commerce
-      PGDATABASE: commerce
+      PAYMENT_WEBHOOK_SECRET: restore-drill-webhook-secret
+      ENVIRONMENT: local
+      ALLOWED_HOSTS: '["localhost","127.0.0.1"]'
+      RATE_LIMIT_ENABLED: "false"
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - name: Install PostgreSQL client
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends postgresql-client
-      - uses: astral-sh/setup-uv@v10.4.2
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.14.0"
           enable-cache: true
           cache-dependency-glob: uv.lock
       - name: Install
         run: uv sync --frozen
-      - name: Apply migrations
-        run: uv run alembic upgrade head
-      - name: Seed representative data
-        run: |
-          uv run python -m app.cli create-admin \
-            --email restore-drill@example.com \
-            --password "Restore-Drill-Password-123"
-      - name: Dump and restore into a clean database
-        run: bash scripts/ci_restore_drill.sh
+      - name: Build PostgreSQL + pgBackRest image
+        run: docker build -t commerce-postgres:16-local deploy/postgres
+      - name: Run pgBackRest backup and restore drill
+        env:
+          SKIP_BUILD: "1"
+        run: bash scripts/ci_pgbackrest_drill.sh

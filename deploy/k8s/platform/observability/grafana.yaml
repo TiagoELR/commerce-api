@@ -97,7 +97,8 @@ spec:
           configMap:
             name: grafana-dashboard-commerce-api
         - name: data
-          emptyDir: {}
+          persistentVolumeClaim:
+            claimName: grafana-data
         - name: tmp
           emptyDir: {}
 ---

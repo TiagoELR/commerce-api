@@ -6,6 +6,104 @@ exigem `/api/v2`).
 
 ## [Unreleased]
 
+### Hardening de última milha (observabilidade, testes e CI)
+
+- **Probes HTTP/TLS**: novo `blackbox-exporter` (`:9115`) no namespace
+  `observability`, com ConfigMaps `blackbox-exporter-config`
+  (`http_2xx`/`https_cert`/`https_cert_local`) e `blackbox-targets` via
+  `file_sd` no Prometheus. O target local sonda `commerce-api` e o ingress
+  HTTPS com SNI/Host `api.localhost`; o overlay
+  `observability-production` substitui o alvo por
+  `https://api.your-domain.com/health/ready` no módulo `https_cert`. Novos
+  alertas `BlackboxExporterDown`, `CommerceApiEndpointProbeFailed`,
+  `CommerceApiTlsCertificateExpiring` (< 14 dias) e
+  `CommerceApiTlsCertificateCritical` (< 3 dias), com NetworkPolicy dedicada e
+  runbooks.
+- **Alertas LogQL**: Loki com ruler local (`/etc/loki/rules`, tenant `fake`,
+  ring em memória, WAL em `/loki` e envio ao Alertmanager) e ConfigMap
+  `loki-rules` com alertas para `worker_batch_failed`,
+  `unhandled_exception`, erros de payment provider/cancel/refund,
+  `refresh_token_reuse_detected` e excesso de `outbox_delivery_failed`; egress
+  de DNS/Alertmanager liberado na NetworkPolicy.
+- **E2E em container**: job `e2e` no CI constrói a imagem, sobe a API com
+  Postgres/Redis, semeia usuários e executa `scripts/e2e_smoke.py` cobrindo
+  health/catálogo, admin/product, carrinho, checkout idempotente, webhook
+  fake assinado/duplicado, refund total, rotação/reuso de refresh, `/metrics`
+  e logout; logs do container são anexados em falha.
+- **Tipagem e matriz Python**: `mypy` passa a cobrir `app scripts tests` (sete
+  erros corrigidos) no Makefile, pre-commit e CI; novo job `quality-313` roda
+  lint/tipos/migrações/testes completos em Python 3.13 mantendo o check
+  obrigatório `quality` em 3.12.
+- **Testes e cobertura**: testes de propriedade com Hypothesis
+  (`tests/test_properties.py`) para quantização de estoque, descontos,
+  reembolsos e bounds de schemas; gate de cobertura elevado para 90% (medição
+  local ~94,5%).
+- **DAST**: ZAP baseline sem `-I` (warnings falham), configuração revisada em
+  `.zap/rules.tsv` (apenas `10049 Non-Storable Content` ignorado porque a API
+  usa `Cache-Control: no-store` intencionalmente) e novo header
+  `Cross-Origin-Resource-Policy: same-origin`.
+- **Restore drill físico no CI**: workflow semanal usa imagem
+  `commerce-postgres:16-local` e `scripts/ci_pgbackrest_drill.sh` para
+  executar `stanza-create`, `check`, `backup --type=full`, derrubar a origem e
+  restaurar em volume/container novos, validando `alembic_version` e contagem
+  de todas as tabelas; o antigo drill lógico `ci_restore_drill.sh` foi removido.
+
+### Governança open source
+
+- Projeto licenciado sob **Apache-2.0** (`LICENSE`), com metadados SPDX,
+  classificadores e URLs no `pyproject.toml` e rodapé do README atualizado
+  (inclui badges de CI, licença, Python e imagem no GHCR).
+- Documentos de comunidade na raiz: política de divulgação responsável
+  (`SECURITY.md`), guia de contribuição (`CONTRIBUTING.md`) e código de conduta
+  (`CODE_OF_CONDUCT.md`), além de templates de issue/PR em `.github/`.
+- Paridade local/CI: `.pre-commit-config.yaml` (hooks de higiene, `ruff`,
+  `ruff format` e `mypy`), `make pre-commit`, `make rules-check` e `make ci`;
+  job `quality` executa `pre-commit run --all-files`.
+
+### Supply chain e releases
+
+- GitHub Actions fixadas por commit SHA (com comentário da tag); Dependabot
+  agrupa atualizações de `github-actions` e também atualiza hooks de
+  `pre-commit`.
+- Imagem publicada com `provenance: true` e `sbom: true` do BuildKit, SBOM
+  CycloneDX gerado pelo Trivy, assinatura cosign keyless do **digest** e
+  atestação cosign do SBOM (`cosign attest --type cyclonedx`).
+- Novo job `release`: em tags `v*`, `scripts/release_notes.py` valida que a tag
+  corresponde a `project.version` e que há seção no `CHANGELOG.md`, cria o
+  GitHub Release e anexa o `sbom.cdx.json`.
+- Promoção por digest: `deploy.yml` resolve `image_tag` para o digest no
+  registry, verifica assinatura e atestação SBOM antes de fixar
+  `newName` + `digest` no overlay Kustomize (não apenas a tag).
+
+### Kubernetes: HA, isolamento e governança de recursos
+
+- Worker promovido a 2 réplicas com rolling update sem indisponibilidade,
+  probes em `:9100/metrics`, `topologySpreadConstraints`, PDB
+  (`minAvailable: 1`), HPA (2–10) e `PriorityClass commerce-api-critical`
+  aplicada também à API, migração, cleanup, PgBouncer e Postgres/Redis locais.
+- Pod Security Admission: namespaces `commerce` e `mail` em `restricted`
+  (Postgres/Redis locais e Mailpit endurecidos com seccomp `RuntimeDefault`,
+  non-root, `drop: ["ALL"]` e rootfs read-only onde aplicável);
+  `observability` usa `enforce: privileged` + `audit/warn: restricted`,
+  documentando a exceção do Promtail (`hostPath` `/var/log/pods` como root)
+  enquanto os demais workloads permanecem conformes com `restricted`.
+- `ResourceQuota` e `LimitRange` em `commerce`, `observability` e `mail`;
+  o AppProject do Argo CD deixa de bloquear `ResourceQuota` e passa a permitir
+  `PriorityClass` (cluster-scoped).
+- NetworkPolicies: default-deny com regras explícitas por componente em
+  `observability` (Prometheus, Alertmanager, Grafana, kube-state-metrics,
+  OTel Collector, Tempo, Loki e Promtail), `mail` aceitando apenas SMTP
+  (`1025`) do commerce/Alertmanager e Postgres/Redis locais aceitando apenas
+  os pods da aplicação.
+- Grafana passa a usar o PVC `grafana-data` (5 Gi) já no platform base; o
+  overlay `observability-production` mantém PVCs para Prometheus, Tempo, Loki
+  e Alertmanager, mantendo a retenção estendida.
+- Ingress da API e do Grafana com HSTS (`preload`), rate limit/burst/conexões
+  e headers de segurança (`X-Content-Type-Options`, `X-Frame-Options`,
+  `Referrer-Policy`), além do bloqueio de `/metrics` na API.
+- `scripts/local-cluster.sh` preserva labels de namespace ao criar/atualizar
+  secrets e mostra PVCs/NetworkPolicies no status.
+
 ### Observabilidade
 
 - Ingress `grafana.localhost` adicionado ao platform local, com TLS
@@ -59,8 +157,8 @@ exigem `/api/v2`).
 - Backup: pgBackRest com retenção de WAL limitada
   (`repo1-retention-archive=2|4`, tipo `full`) e opções S3 de produção
   corrigidas (`repo1-cipher-type=aes-256-cbc`, `repo1-s3-uri-style=host`).
-  O drill lógico do CI valida igualdade do `alembic_version` entre origem e
-  restauração.
+  O drill físico do CI (`pgBackRest`) executa backup/restore completo e valida
+  `alembic_version` e as contagens de todas as tabelas.
 - Observabilidade: Loki com `retention_enabled: true`; Alertmanager local com
   `inhibit_rules` (`CommerceApiDown` suprime `CommerceApiPodNotReady`);
   exemplo de produção do PagerDuty usa `routing_key_file`; novos alertas
@@ -302,8 +400,9 @@ exigem `/api/v2`).
   alertas e renderização local verificada no CI; dashboard Grafana com 17
   painéis; overlay de observabilidade de produção com PVCs/retenção.
 - PgBouncer no overlay de produção; NetworkPolicies liberam 6432.
-- Workflows `restore-drill` (dump/restore semanal) e `load-smoke` (k6 com
-  thresholds SLO), além de SAST (Bandit/Semgrep) e DAST (ZAP baseline) no CI.
+- Workflows `restore-drill` (backup/restore físico pgBackRest semanal) e
+  `load-smoke` (k6 com thresholds SLO), além de SAST (Bandit/Semgrep) e DAST
+  (ZAP baseline) no CI.
 
 ### Infraestrutura e entrega
 

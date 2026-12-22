@@ -29,20 +29,29 @@ público `TiagoELR/commerce-api`:
 
 ## Promoção de imagem
 
-1. O CI constrói, escaneia (Trivy), gera SBOM e assina a imagem com cosign
-   keyless em `main` e tags `v*`.
-2. `workflow_dispatch` em `.github/workflows/deploy.yml` recebe `environment`
-   (`staging`/`production`) e `image_tag` imutável (`sha-...`).
-3. O workflow verifica a assinatura cosign contra a identidade do workflow de
-   CI, fixa a tag no overlay Kustomize, commita na branch default do
-   repositório (`github.event.repository.default_branch`) e aguarda o Argo CD
-   sincronizar (`commerce-staging`/`commerce-production`) com
+1. O CI constrói, escaneia (Trivy), gera o SBOM CycloneDX e publica a imagem
+   com `provenance` e `sbom` attestations do BuildKit; em `main` e tags `v*`,
+   assina o **digest** (`ghcr.io/...@sha256:...`) com cosign keyless e anexa
+   uma atestação cosign do SBOM ao mesmo digest.
+2. Tags `v*` que correspondam a `project.version` no `pyproject.toml` e tenham
+   seção no `CHANGELOG.md` criam automaticamente um GitHub Release com as notas
+   da versão e o `sbom.cdx.json` anexado (job `release` do CI).
+3. `workflow_dispatch` em `.github/workflows/deploy.yml` recebe `environment`
+   (`staging`/`production`) e `image_tag` imutável (`sha-...` ou `vX.Y.Z`),
+   resolve a tag para o digest no registry, verifica assinatura **e** atestação
+   SBOM cosign contra a identidade do workflow de CI, fixa
+   `newName` + `digest` no overlay Kustomize (nunca só a tag), commita na
+   branch default do repositório (`github.event.repository.default_branch`) e
+   aguarda o Argo CD sincronizar (`commerce-staging`/`commerce-production`) com
    `--server`, `--auth-token` e `--grpc-web`.
 4. Em falha de sync/saúde, o workflow faz `git revert` do commit de promoção e
    empurra o revert para a branch default.
 5. Os Environments `staging` e `production` restringem deploys à branch `main`
    e exigem aprovação manual de `TiagoELR` (`required_reviewers`). Para
    deploys automáticos em `staging`, remova o revisor apenas desse environment.
+6. Todas as GitHub Actions são fixadas por commit SHA (com comentário da tag) e
+   o Dependabot atualiza SHA, `uv.lock`, imagens Docker e hooks de
+   `pre-commit`.
 
 Sem `ARGOCD_SERVER`/`ARGOCD_AUTH_TOKEN` configurados, o workflow emite um aviso
 (`::warning::`) e apenas atualiza o GitOps; o Argo CD reconcilia no próximo

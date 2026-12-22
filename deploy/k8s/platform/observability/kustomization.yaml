@@ -6,9 +6,12 @@ resources:
   - rbac.yaml
   - prometheus.yaml
   - prometheus-config.yaml
+  - blackbox-exporter.yaml
+  - blackbox-targets.yaml
   - alertmanager.yaml
   - alertmanager-config.yaml
   - grafana.yaml
+  - grafana-pvc.yaml
   - grafana-provisioning.yaml
   - grafana-ingress.yaml
   - kube-state-metrics.yaml
@@ -17,5 +20,9 @@ resources:
   - tempo-config.yaml
   - loki.yaml
   - loki-config.yaml
+  - loki-rules-config.yaml
   - promtail.yaml
   - promtail-config.yaml
+  - networkpolicy.yaml
+  - resourcequota.yaml
+  - limitrange.yaml

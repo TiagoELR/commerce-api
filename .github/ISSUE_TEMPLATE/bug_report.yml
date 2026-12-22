@@ -1,0 +1,67 @@
+name: Bug report
+description: Reporte um comportamento incorreto ou inesperado
+title: "fix: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Obrigado por reportar! **Não inclua segredos, tokens ou dados reais.**
+        Para vulnerabilidades, use o canal privado em Security → Advisories.
+  - type: textarea
+    id: description
+    attributes:
+      label: Descrição
+      description: O que aconteceu e qual era o comportamento esperado?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Passos para reproduzir
+      placeholder: |
+        1. ...
+        2. ...
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Comportamento esperado
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Versão / commit
+      description: Tag, commit ou branch onde o problema ocorre.
+    validations:
+      required: true
+  - type: dropdown
+    id: environment
+    attributes:
+      label: Ambiente
+      options:
+        - local (Docker Compose)
+        - local (Kubernetes)
+        - staging
+        - production
+        - outro
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs ou evidências
+      description: Remova segredos, tokens e dados pessoais antes de colar.
+      render: shell
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Verificações
+      options:
+        - label: Procurei issues existentes e não encontrei duplicata.
+          required: true
+        - label: Removi segredos e dados sensíveis das evidências.
+          required: true
