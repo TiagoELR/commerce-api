@@ -36,7 +36,8 @@ exigem `/api/v2`).
   direta no shell.
 - No `deploy.yml`, `persist-credentials: true` ficou explícito e comentado no
   checkout, já que o workflow precisa empurrar commits de promoção e rollback
-  para `main`.
+  para `main`; os redirects de `GITHUB_OUTPUT` na resolução do digest foram
+  agrupados em um bloco para satisfazer o shellcheck (`SC2129`).
 
 ### Hardening de última milha (observabilidade, testes e CI)
 

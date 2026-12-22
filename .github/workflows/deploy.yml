@@ -61,9 +61,11 @@ jobs:
             sha256:*) ;;
             *) echo "::error::Could not resolve digest for ${REF}"; exit 1 ;;
           esac
-          echo "image=ghcr.io/${REPO_LOWER}" >> "$GITHUB_OUTPUT"
-          echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
-          echo "ref=ghcr.io/${REPO_LOWER}@${DIGEST}" >> "$GITHUB_OUTPUT"
+          {
+            echo "image=ghcr.io/${REPO_LOWER}"
+            echo "digest=${DIGEST}"
+            echo "ref=ghcr.io/${REPO_LOWER}@${DIGEST}"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Verify image signature and SBOM attestation
         env:
