@@ -23,6 +23,21 @@ exigem `/api/v2`).
   isolando falhas do shutdown; testes cobrem `traceparent`, spans, atributos e
   encerramento observável. OpenAPI e documentação atualizados.
 
+### Hardening de workflows no CI
+
+- O job `sast` passa a rodar também `actionlint 1.7.12.25` (lint de workflows)
+  e `zizmor 1.33.1 --offline` (auditoria de segurança do GitHub Actions), ambos
+  com versão fixa; achados de `template-injection`, `cache-poisoning` e
+  `artipacked` foram corrigidos.
+- No `ci.yml`, o cache do `uv` foi desabilitado nos jobs que geram/publicam
+  artefatos (`quality`, `quality-313`, `sast`, `dast` e `e2e`) para eliminar
+  risco de envenenamento de cache em builds de release; no job `openapi`,
+  `github.base_ref` é passado por variável de ambiente em vez de interpolação
+  direta no shell.
+- No `deploy.yml`, `persist-credentials: true` ficou explícito e comentado no
+  checkout, já que o workflow precisa empurrar commits de promoção e rollback
+  para `main`.
+
 ### Hardening de última milha (observabilidade, testes e CI)
 
 - **Probes HTTP/TLS**: novo `blackbox-exporter` (`:9115`) no namespace

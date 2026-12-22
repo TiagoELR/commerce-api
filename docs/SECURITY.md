@@ -204,11 +204,16 @@
 - CI roda em matriz Python 3.12 e 3.13: `mypy app scripts tests`, testes com
   gate de cobertura de 90% e testes de propriedade com Hypothesis; também roda
   `pip-audit` (dependências), Trivy (repositório e imagem), Bandit (1.8.3),
-  Semgrep (1.190.0), OWASP ZAP baseline (DAST, com warnings revisados em
+  Semgrep (1.190.0), actionlint (1.7.12.25) e zizmor (1.33.1, offline) sobre
+  os workflows, OWASP ZAP baseline (DAST, com warnings revisados em
   `.zap/rules.tsv`), gera SBOM CycloneDX, valida OpenAPI/breaking changes
   (`oasdiff`), E2E em container (`scripts/e2e_smoke.py`) e assina a imagem com
   cosign keyless em `main`/tags.
 - Dependabot atualiza `uv.lock`, imagens e GitHub Actions semanalmente.
+- O cache do `uv` fica desabilitado nos jobs do `ci.yml` que geram/publicam
+  artefatos (`enable-cache: false`), evitando envenenamento de cache em builds
+  de release; o checkout do `deploy.yml` declara `persist-credentials: true`
+  explicitamente por precisar empurrar commits de promoção/rollback.
 - Gate de cobertura de 90% no CI; `CODEOWNERS` protege workflows, deploy e
   código de auth/config.
 - Deploy de produção promove apenas imagem com assinatura cosign e atestação

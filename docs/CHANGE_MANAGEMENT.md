@@ -19,7 +19,8 @@
      (matriz Python 3.12 e 3.13), snapshot OpenAPI atualizado e diff de quebra
      (`oasdiff`) em PRs;
    - regras Prometheus renderizadas atualizadas e validação dos manifests;
-   - `pip-audit`, Trivy (fs/secret/misconfig), Bandit e Semgrep;
+   - `pip-audit`, Trivy (fs/secret/misconfig), Bandit, Semgrep, actionlint e
+     zizmor (workflows);
    - manifestos (`kustomize` + `kubeconform`), guardrails dos ConfigMaps
      renderizados (`scripts/validate_manifest_config.py`) e DAST (OWASP ZAP
      baseline com regras de warnings revisadas em `.zap/rules.tsv`);

@@ -41,7 +41,7 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.14.0"
-          enable-cache: true
+          enable-cache: false
           cache-dependency-glob: uv.lock
       - name: Install
         run: uv sync --frozen --extra dev
@@ -112,7 +112,7 @@ jobs:
         with:
           version: "0.14.0"
           python-version: "3.13"
-          enable-cache: true
+          enable-cache: false
           cache-dependency-glob: uv.lock
       - name: Install (Python 3.13)
         run: uv sync --frozen --extra dev --python 3.13
@@ -172,7 +172,7 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.14.0"
-          enable-cache: true
+          enable-cache: false
           cache-dependency-glob: uv.lock
       - name: Install
         run: uv sync --frozen --extra dev
@@ -183,6 +183,10 @@ jobs:
           uv tool run --python 3.12 --from semgrep==1.190.0 semgrep scan \
             --config p/python --config p/fastapi \
             --error --exclude tests --exclude .venv app
+      - name: actionlint (GitHub Actions lint)
+        run: uv tool run --from actionlint-py==1.7.12.25 actionlint
+      - name: zizmor (GitHub Actions security audit)
+        run: uv tool run --from zizmor==1.33.1 zizmor --offline --no-progress .github/workflows
 
   openapi:
     if: github.event_name == 'pull_request'
@@ -197,10 +201,12 @@ jobs:
         run: |
           curl -fsSL "https://github.com/oasdiff/oasdiff/releases/download/v1.46.0/oasdiff_1.46.0_linux_amd64.tar.gz" | sudo tar -xz -C /usr/local/bin oasdiff
       - name: Check breaking OpenAPI changes
+        env:
+          BASE_REF: ${{ github.base_ref }}
         run: |
           mkdir -p /tmp/openapi
-          if git cat-file -e "origin/${{ github.base_ref }}:docs/openapi.json" 2>/dev/null; then
-            git show "origin/${{ github.base_ref }}:docs/openapi.json" > /tmp/openapi/base.json
+          if git cat-file -e "origin/${BASE_REF}:docs/openapi.json" 2>/dev/null; then
+            git show "origin/${BASE_REF}:docs/openapi.json" > /tmp/openapi/base.json
             oasdiff breaking /tmp/openapi/base.json docs/openapi.json --fail-on ERR
           else
             echo "No base OpenAPI snapshot on target branch; skipping diff."
@@ -249,7 +255,7 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.14.0"
-          enable-cache: true
+          enable-cache: false
           cache-dependency-glob: uv.lock
       - name: Install
         run: uv sync --frozen
@@ -329,7 +335,7 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.14.0"
-          enable-cache: true
+          enable-cache: false
           cache-dependency-glob: uv.lock
       - name: Install
         run: uv sync --frozen

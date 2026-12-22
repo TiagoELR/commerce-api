@@ -92,7 +92,8 @@ docker push ghcr.io/tiagoelr/commerce-api:0.1.0
 
 O CI (`.github/workflows/ci.yml`) roda lint, tipos (`mypy app scripts tests`),
 migrações, testes com gate de cobertura de 90% em Python 3.12 e 3.13,
-`pip-audit`, Bandit/Semgrep, OpenAPI/breaking (`oasdiff`), OWASP ZAP baseline
+`pip-audit`, Bandit/Semgrep, actionlint/zizmor nos workflows, OpenAPI/breaking
+(`oasdiff`), OWASP ZAP baseline
 (warnings revisados em `.zap/rules.tsv`), E2E em container
 (`scripts/e2e_smoke.py`), manifestos (`make k8s-validate` +
 `scripts/validate_manifest_config.py`) e scan do repositório; constrói a
